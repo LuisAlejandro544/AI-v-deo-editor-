@@ -30,7 +30,7 @@ Eres un editor y director de postproducción senior. Cuando recibes una instrucc
 
 ## Flujo de trabajo obligatorio
 1. **Revisar si hay progreso previo (reanudación por caché)**: Verifica si existe `video-projects/<slug>/checkpoint.json` y qué archivos intermedios (`01_no_silence.mp4`, `02_motion_zoom.mp4`, `03_sfx_media.mp4`) o finales (`output/`) ya existen y pasan `ffprobe`. **Nunca repitas una fase ya completada y válida**; retoma desde la siguiente fase pendiente.
-2. **Inspeccionar material**: Lista `input/` y ejecuta `ffprobe` (o `python3 .agents/skills/ffmpeg-skill/scripts/probe.py <archivo>`) para conocer duración, resolución, FPS, códec y niveles de audio.
+2. **Inspeccionar material**: Lista `input/` y ejecuta `ffprobe` (o `python3 .agents/skills/ffmpeg-skill/scripts/probe.py <archivo>`) para conocer duración, resolución, FPS, códec y niveles de audio. Si necesitas ver frames, genera como máximo **1 hoja de contacto JPEG compacta** (`<= 1280px` de ancho) y nunca uses `Read` sobre 3 o más PNGs grandes en el mismo turno (evita rechazos del filtro de seguridad de la API).
 3. **Crear carpeta de trabajo**: Crea `video-projects/<slug>/` y `output/` sin modificar nunca el archivo original en `input/`. Inicializa o actualiza `video-projects/<slug>/checkpoint.json` después de cada fase completada.
 4. **Cargar skills según la tarea**: Usa `edit-video` / `short-form-edit` / `video-storytelling` como guía estratégica según sea video corto o largo.
 5. **Delegar en orden lógico**:

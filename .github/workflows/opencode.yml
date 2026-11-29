@@ -197,7 +197,8 @@ jobs:
 
           run_oc() {
             local model="$1"
-            local msg="$2"
+            local sess="$2"
+            local msg="$3"
             local attempt_log
             attempt_log=$(mktemp /tmp/opencode_attempt.XXXXXX)
 
@@ -205,7 +206,7 @@ jobs:
             opencode run \
               --standalone \
               --auto \
-              --session "$SESSION_ID" \
+              --session "$sess" \
               --agent video-director \
               --title "Issue #$ISSUE_NUMBER" \
               --model "$model" \
@@ -235,6 +236,7 @@ jobs:
             wait "$oc_pid" 2>/dev/null
             local oc_exit=$?
             wait "$tail_pid" 2>/dev/null || true
+            cp "$attempt_log" /tmp/last_attempt.txt 2>/dev/null || : > /tmp/last_attempt.txt
             rm -f "$attempt_log"
 
             if [ "$watchdog_reason" = "retry_loop" ]; then
@@ -244,37 +246,50 @@ jobs:
           }
 
           : > opencode-output.txt
+          : > /tmp/last_attempt.txt
+          ACTIVE_SESSION="$SESSION_ID"
           set +e
-          run_oc "$PRIMARY_MODEL" "$PROMPT"
+          run_oc "$PRIMARY_MODEL" "$ACTIVE_SESSION" "$PROMPT"
           EXIT_CODE=$?
 
-          # Si el error fue límite temporal por minuto (429 RPM en NVIDIA NIM), espera 60s y reintenta 1 vez
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            if grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" opencode-output.txt; then
-              echo "⏳ Rate limit temporal detectado en NVIDIA NIM. Esperando 60s para reanudar sesión $SESSION_ID..." | tee -a opencode-output.txt
-              sleep 60
-              run_oc "$PRIMARY_MODEL" "La ejecución anterior se interrumpió por límite temporal de peticiones. Revisa video-projects/ y checkpoint.json y continúa exactamente donde te quedaste sin repetir pasos ya listos."
-              EXIT_CODE=$?
-            fi
+          # Si NVIDIA NIM rechazó la entrada por content safety screening (común al leer muchos PNGs),
+          # abre una sesión limpia para no arrastrar las imágenes rechazadas en el historial.
+          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "content safety|safety screening" /tmp/last_attempt.txt; then
+            ACTIVE_SESSION="${SESSION_ID}_clean_$(date +%s)"
+            echo "🧹 Filtro de seguridad activado en el historial. Abriendo sesión limpia ($ACTIVE_SESSION) para continuar desde checkpoint.json sin cargar múltiples PNGs..." | tee -a opencode-output.txt
+            run_oc "$PRIMARY_MODEL" "$ACTIVE_SESSION" "La sesión anterior fue rechazada por el filtro de seguridad de la API al inspeccionar imágenes. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto, usando ffprobe y como máximo 1 hoja de contacto JPEG compacta (sin leer múltiples PNGs en paralelo)."
+            EXIT_CODE=$?
+          fi
+
+          # Si el último intento falló por límite temporal por minuto (429 RPM), espera 60s y reintenta 1 vez
+          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" /tmp/last_attempt.txt; then
+            echo "⏳ Rate limit temporal detectado en NVIDIA NIM. Esperando 60s para reanudar sesión $ACTIVE_SESSION..." | tee -a opencode-output.txt
+            sleep 60
+            run_oc "$PRIMARY_MODEL" "$ACTIVE_SESSION" "La ejecución anterior se interrumpió por límite temporal de peticiones. Revisa video-projects/ y checkpoint.json y continúa exactamente donde te quedaste sin repetir pasos ya listos."
+            EXIT_CODE=$?
           fi
 
           # Si falla el modelo principal, intenta continuar con el modelo omnimodal de respaldo
           if [ "$EXIT_CODE" -ne 0 ] && [ -n "$FALLBACK_MODEL" ] && [ "$FALLBACK_MODEL" != "$PRIMARY_MODEL" ]; then
-            echo "🔄 Intentando continuar sesión $SESSION_ID con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
-            run_oc "$FALLBACK_MODEL" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto."
+            if grep -qiE "content safety|safety screening" /tmp/last_attempt.txt; then
+              ACTIVE_SESSION="${SESSION_ID}_fb_$(date +%s)"
+            fi
+            echo "🔄 Intentando continuar sesión $ACTIVE_SESSION con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
+            run_oc "$FALLBACK_MODEL" "$ACTIVE_SESSION" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto sin leer múltiples PNGs de golpe."
             EXIT_CODE=$?
           fi
           set -e
 
-          # Clasifica si el fallo final fue por límite de tasa / cuota para informar claramente en el Issue
+          # Clasifica el motivo real usando únicamente el último intento
           QUOTA_HIT="false"
-          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "quota|rate.?limit|429|limit exceeded|insufficient_quota|credit|billing|resource_exhausted" opencode-output.txt; then
+          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "quota|rate.?limit|429|limit exceeded|insufficient_quota|credit|billing|resource_exhausted" /tmp/last_attempt.txt; then
             QUOTA_HIT="true"
           fi
+          rm -f /tmp/last_attempt.txt
 
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
           echo "quota_hit=$QUOTA_HIT" >> "$GITHUB_OUTPUT"
-          echo "session_id=$SESSION_ID" >> "$GITHUB_OUTPUT"
+          echo "session_id=$ACTIVE_SESSION" >> "$GITHUB_OUTPUT"
 
       # 7. GUARDA SIEMPRE el progreso y sesión como Artifact
       - name: Empaquetar progreso y sesión del Issue (incluso si falla)
@@ -352,10 +367,10 @@ jobs:
             FOOTER=""
           elif [ "$QUOTA_HIT" = "true" ]; then
             HEADER="### ⏸️ Ejecución pausada por límite temporal de NVIDIA NIM"
-            FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó:\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
+            FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó:\n1. Toca **Re-run all jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
           else
             HEADER="### ⚠️ OpenCode terminó con errores (código $EXIT_CODE)"
-            FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPuedes reintentar con **Re-run failed jobs** o comentando `/oc continúa`.'
+            FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPuedes reintentar con **Re-run all jobs** o comentando `/oc continúa`.'
           fi
 
           gh issue comment "$ISSUE_NUMBER" --body-file - <<EOF
@@ -365,10 +380,13 @@ jobs:
           EOF
           rm -f opencode-output.txt
 
-      # 10. Marca el job como fallido si OpenCode no terminó con éxito (habilita "Re-run failed jobs" en GitHub)
+      # 10. Registra el resultado final sin forzar error/cancelación en el job de GitHub Actions
       - name: Verificar estado final del job
-        if: steps.check-key.outputs.missing_key == 'false' && steps.run-opencode.outputs.exit_code != '0'
+        if: steps.check-key.outputs.missing_key == 'false'
         run: |
           CODE="${{ steps.run-opencode.outputs.exit_code }}"
-          echo "OpenCode finalizó con código ${CODE:-1}."
-          exit "${CODE:-1}"
+          if [ "${CODE:-0}" != "0" ]; then
+            echo "::warning::OpenCode finalizó con código ${CODE}. El progreso fue guardado en Artifact y reportado en el Issue."
+          else
+            echo "✅ OpenCode finalizó correctamente (código 0)."
+          fi
