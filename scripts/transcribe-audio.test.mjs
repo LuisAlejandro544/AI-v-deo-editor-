@@ -1,5 +1,6 @@
 /**
- * Pruebas unitarias para la lógica pura de transcripción de audio y clasificación de errores.
+ * Pruebas unitarias para la lógica pura de transcripción de audio, parseo SSE de curl
+ * y clasificación de errores de NVIDIA NIM.
  */
 
 import test from "node:test";
@@ -7,10 +8,11 @@ import assert from "node:assert/strict";
 import {
   buildAudioChunks,
   buildSrtFromWords,
-  classifyOpenRouterError,
+  classifyNvidiaError,
   fmtSrtTimestamp,
   normalizeChunkWords,
   parseModelTranscriptJson,
+  parseSseChatCompletion,
 } from "./lib/audio-transcript.mjs";
 
 test("buildAudioChunks divide duraciones largas y fusiona colas muy cortas", () => {
@@ -22,6 +24,22 @@ test("buildAudioChunks divide duraciones largas y fusiona colas muy cortas", () 
     { index: 2, start: 300, duration: 10 },
   ]);
   assert.deepEqual(buildAudioChunks(0, 150), []);
+});
+
+test("parseSseChatCompletion ensambla chunks SSE de curl ignorando reasoning_content", () => {
+  const sse = [
+    'data: {"choices":[{"delta":{"reasoning_content":"Analizando audio..."}}]}',
+    'data: {"choices":[{"delta":{"content":"{\\"language_code\\":\\"es\\","}}]}',
+    'data: {"choices":[{"delta":{"content":"\\"words\\":[{\\"text\\":\\"Hola\\",\\"start\\":0.1,\\"end\\":0.4}]}"}}]}',
+    "data: [DONE]",
+  ].join("\n\n");
+
+  const { content, error } = parseSseChatCompletion(sse);
+  assert.equal(error, null);
+  const parsed = parseModelTranscriptJson(content);
+  assert.equal(parsed.language_code, "es");
+  assert.equal(parsed.words.length, 1);
+  assert.equal(parsed.words[0].text, "Hola");
 });
 
 test("parseModelTranscriptJson soporta bloques markdown y texto previo", () => {
@@ -49,15 +67,12 @@ test("normalizeChunkWords traslada offsets y acota tiempos inválidos", () => {
   assert.deepEqual(words[2], { text: "fuera", start: 160, end: 160.02, type: "word" });
 });
 
-test("classifyOpenRouterError distingue cuota diaria de rate limit temporal", () => {
-  const daily = classifyOpenRouterError(
-    429,
-    "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
-  );
-  assert.equal(daily.kind, "daily_quota");
-  assert.equal(daily.retryable, false);
+test("classifyNvidiaError distingue cuota agotada de rate limit temporal", () => {
+  const quota = classifyNvidiaError(402, "insufficient_quota: credits exhausted");
+  assert.equal(quota.kind, "quota");
+  assert.equal(quota.retryable, false);
 
-  const temp = classifyOpenRouterError(429, "Too many requests per minute, please try again");
+  const temp = classifyNvidiaError(429, "Too many requests per minute, please try again");
   assert.equal(temp.kind, "rate_limit");
   assert.equal(temp.retryable, true);
 });

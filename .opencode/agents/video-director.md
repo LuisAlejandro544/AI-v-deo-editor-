@@ -1,7 +1,7 @@
 ---
 description: Director principal de edición de video que coordina todo el pipeline profesional y delega tareas a los subagentes especialistas.
 mode: primary
-model: openrouter/particle-ai/particle-1:free
+model: nvidia/moonshotai/kimi-k3.1-pro
 permissions:
   - action: skill
     resource: "*"

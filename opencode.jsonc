@@ -1,52 +1,64 @@
 {
   // Configuración principal de OpenCode V2 (v2.4.2+)
-  // Define el agente director por defecto, permisos de ejecución y carga de instrucciones globales.
+  // Conecta directamente con NVIDIA NIM (integrate.api.nvidia.com) sin timeouts y sin OpenRouter.
   "$schema": "https://opencode.ai/config.json",
 
   // Agente principal que coordina el flujo completo de edición de video y delega a los subagentes.
   "default_agent": "video-director",
 
-  // Modelo por defecto: Particle-1 Free vía OpenRouter (1M contexto, texto + imágenes, optimizado para terminal y tool calling).
-  "model": "openrouter/particle-ai/particle-1:free",
+  // Modelo por defecto: Kimi K3.1 Pro vía NVIDIA NIM (1M contexto, texto + imagen + video, tool calling).
+  "model": "nvidia/moonshotai/kimi-k3.1-pro",
 
-  // Proveedor OpenRouter conectado mediante OPENROUTER_API_KEY, declarando explícitamente ambos modelos gratuitos.
+  // Proveedor NVIDIA NIM conectado mediante NVIDIA_API_KEY (sin límite de tiempo / timeout: false).
   "provider": {
-    "openrouter": {
+    "nvidia": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "NVIDIA NIM",
       "options": {
-        "apiKey": "{env:OPENROUTER_API_KEY}",
-        "timeout": 600000
+        "baseURL": "https://integrate.api.nvidia.com/v1",
+        "apiKey": "{env:NVIDIA_API_KEY}",
+        "timeout": false,
+        "headerTimeout": false,
+        "chunkTimeout": false
       },
       "models": {
-        "particle-ai/particle-1:free": {
-          "name": "Particle-1 (Free)",
+        "moonshotai/kimi-k3.1-pro": {
+          "name": "Kimi K3.1 Pro",
           "reasoning": true,
           "tool_call": true,
-          "modalities": {
-            "input": ["text", "image"],
-            "output": ["text"]
+          "temperature": true,
+          "attachment": true,
+          "interleaved": {
+            "field": "reasoning_content"
           },
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          }
-        },
-        "nvidia/nemotron-3.5-super-vl:free": {
-          "name": "NVIDIA Nemotron 3.5 Super VL (Free)",
-          "reasoning": true,
-          "tool_call": true,
           "modalities": {
             "input": ["text", "image", "video"],
             "output": ["text"]
           },
           "limit": {
-            "context": 262144,
-            "output": 65536
+            "context": 1048576,
+            "output": 16384
+          },
+          // Razonamiento medio para edición de video fluida sin sacrificar precisión en herramientas.
+          "options": {
+            "reasoning_effort": "medium",
+            "seed": 0
+          },
+          "variants": {
+            "medium": {
+              "reasoningEffort": "medium"
+            }
           }
         },
-        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
-          "name": "NVIDIA Nemotron 3 Nano Omni (Free)",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": {
+          "name": "NVIDIA Nemotron 3 Nano Omni",
           "reasoning": true,
           "tool_call": true,
+          "temperature": true,
+          "attachment": true,
+          "interleaved": {
+            "field": "reasoning_content"
+          },
           "modalities": {
             "input": ["text", "image", "video", "audio"],
             "output": ["text"]
@@ -54,6 +66,12 @@
           "limit": {
             "context": 262144,
             "output": 65536
+          },
+          // Razonamiento medio (8192 tokens de presupuesto dentro del límite de 65536).
+          "options": {
+            "reasoning_budget": 8192,
+            "temperature": 0.6,
+            "top_p": 0.95
           }
         }
       }

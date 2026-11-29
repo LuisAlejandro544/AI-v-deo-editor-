@@ -1,8 +1,8 @@
 /**
- * Utilidades puras para segmentación, parseo y normalización de transcripciones
- * de audio generadas con modelos omnimodales vía OpenRouter.
+ * Utilidades puras para segmentación, parseo de streams SSE, normalización de transcripciones
+ * de audio y clasificación de errores de NVIDIA NIM (`integrate.api.nvidia.com`).
  *
- * Se mantienen separadas de la lógica de red/FFmpeg para poder probarlas
+ * Se mantienen separadas de la lógica de `curl`/FFmpeg para poder probarlas
  * de forma determinista con `node --test`.
  */
 
@@ -43,6 +43,73 @@ export function buildAudioChunks(totalDurationSecs, chunkSecs = 150) {
     index += 1;
   }
   return chunks;
+}
+
+/**
+ * Extrae el texto final del asistente desde una respuesta SSE (`text/event-stream`)
+ * o JSON estándar devuelta por `curl` contra NVIDIA NIM.
+ * Ignora bloques `reasoning_content` y concatena únicamente `delta.content` / `message.content`.
+ *
+ * @param {string} rawResponse Respuesta cruda obtenida de `curl`.
+ * @returns {{ content: string, error: unknown | null }}
+ */
+export function parseSseChatCompletion(rawResponse) {
+  if (typeof rawResponse !== "string" || !rawResponse.trim()) {
+    throw new Error("NVIDIA NIM devolvió una respuesta vacía.");
+  }
+
+  const trimmed = rawResponse.trim();
+
+  // Si la respuesta llegó como JSON completo (sin SSE `data:`), la procesamos directamente.
+  if (trimmed.startsWith("{")) {
+    const parsed = JSON.parse(trimmed);
+    if (parsed?.error) {
+      return { content: "", error: parsed.error };
+    }
+    const content = parsed?.choices?.[0]?.message?.content;
+    const textContent = Array.isArray(content)
+      ? content.map((c) => (typeof c === "string" ? c : c?.text ?? "")).join("\n")
+      : String(content ?? "");
+    return { content: textContent, error: null };
+  }
+
+  const parts = [];
+  let streamError = null;
+
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+
+    let chunk;
+    try {
+      chunk = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+
+    if (chunk?.error) {
+      streamError = chunk.error;
+      break;
+    }
+
+    const deltaContent = chunk?.choices?.[0]?.delta?.content;
+    if (typeof deltaContent === "string") {
+      parts.push(deltaContent);
+    } else if (Array.isArray(deltaContent)) {
+      for (const item of deltaContent) {
+        parts.push(typeof item === "string" ? item : item?.text ?? "");
+      }
+    } else {
+      const msgContent = chunk?.choices?.[0]?.message?.content;
+      if (typeof msgContent === "string") {
+        parts.push(msgContent);
+      }
+    }
+  }
+
+  return { content: parts.join(""), error: streamError };
 }
 
 /**
@@ -119,24 +186,24 @@ export function normalizeChunkWords(rawWords, chunkStartSec, chunkDurationSec) {
 }
 
 /**
- * Clasifica respuestas HTTP de error de OpenRouter para cortar rápido en límites diarios
- * (`free-models-per-day`) en lugar de quedar atrapado en reintentos inútiles.
+ * Clasifica respuestas HTTP de error de NVIDIA NIM para distinguir límites temporales
+ * de RPM (429 / 5xx) frente a cuotas agotadas o errores de credenciales.
  *
  * @param {number} status Código HTTP de respuesta.
  * @param {string} bodyText Cuerpo de error en texto o JSON serializado.
- * @returns {{ kind: "daily_quota" | "rate_limit" | "error", retryable: boolean, message: string }}
+ * @returns {{ kind: "quota" | "rate_limit" | "error", retryable: boolean, message: string }}
  */
-export function classifyOpenRouterError(status, bodyText) {
+export function classifyNvidiaError(status, bodyText) {
   const msg = String(bodyText || "").trim();
-  const isDailyOrBilling =
-    /free-models-per-day|add 10 credits|insufficient_quota|daily limit|monthly limit|payment required|credits/i.test(msg) ||
+  const isQuotaOrBilling =
+    /insufficient_quota|daily limit|monthly limit|payment required|credits exhausted|account suspended/i.test(msg) ||
     status === 402;
 
-  if (isDailyOrBilling) {
+  if (isQuotaOrBilling) {
     return {
-      kind: "daily_quota",
+      kind: "quota",
       retryable: false,
-      message: msg || `Cuota diaria o de créditos agotada (HTTP ${status})`,
+      message: msg || `Cuota agotada en NVIDIA NIM (HTTP ${status})`,
     };
   }
 
@@ -144,14 +211,14 @@ export function classifyOpenRouterError(status, bodyText) {
     return {
       kind: "rate_limit",
       retryable: true,
-      message: msg || `Límite temporal o indisponibilidad (HTTP ${status})`,
+      message: msg || `Límite temporal o indisponibilidad en NVIDIA NIM (HTTP ${status})`,
     };
   }
 
   return {
     kind: "error",
     retryable: false,
-    message: msg || `Error HTTP ${status}`,
+    message: msg || `Error HTTP ${status} en NVIDIA NIM`,
   };
 }
 

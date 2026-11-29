@@ -7,12 +7,12 @@ Repositorio configurado para editar videos de forma automatizada desde GitHub Is
 ## Cómo funciona el flujo
 1. Sube tu video crudo (y opcionalmente imágenes, logos u objetos para miniaturas) a la carpeta `input/`.
 2. Abre un Issue en GitHub (o comenta en uno existente) escribiendo **`/oc`** seguido de tus instrucciones en lenguaje natural (por ejemplo: `/oc quita los silencios, pon zooms suaves en los momentos clave, agrega efectos de sonido de transición, subtítulos dinámicos y haz la miniatura`).
-3. El workflow `.github/workflows/opencode.yml` instala OpenCode `v2.4.2`, FFmpeg, ImageMagick, Python y Node, ejecuta al agente `video-director` con **`openrouter/particle-ai/particle-1:free`** (y respaldo automático con **`openrouter/nvidia/nemotron-3.5-super-vl:free`**) y coordina a los subagentes.
+3. El workflow `.github/workflows/opencode.yml` instala OpenCode `v2.4.2`, FFmpeg, ImageMagick, Python, Node y `curl`, ejecuta al agente `video-director` con **`nvidia/moonshotai/kimi-k3.1-pro`** (y respaldo omnimodal con **`nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`**) sin timeouts, y coordina a los subagentes.
 4. Al terminar, OpenCode responde en el mismo Issue y deja el video final y la miniatura descargables como **Artifact** en GitHub Actions (sin ensuciar el historial Git con archivos pesados).
 
 ## Requisitos en GitHub
-- En **Settings → Secrets and variables → Actions → Secrets**: agregar **`OPENROUTER_API_KEY`** (tu API key `sk-or-v1-...` de OpenRouter).
-- *(Opcional)* En **Variables**: agregar `OPENCODE_MODEL` o `OPENCODE_FALLBACK_MODEL` si deseas sobrescribir los modelos por defecto sin modificar código.
+- En **Settings → Secrets and variables → Actions → Secrets**: agregar **`NVIDIA_API_KEY`** (tu API key `nvapi-...` de [build.nvidia.com](https://build.nvidia.com)).
+- *(Opcional)* En **Variables**: agregar `OPENCODE_MODEL`, `OPENCODE_FALLBACK_MODEL` o `OPENCODE_AUDIO_MODEL` si deseas sobrescribir los modelos por defecto sin modificar código.
 
 ## Documentación de desarrollo
 - `STRUCTURE.md`: Mapa completo de carpetas y archivos.

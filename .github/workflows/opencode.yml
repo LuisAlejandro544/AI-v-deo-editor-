@@ -1,11 +1,10 @@
 # Workflow de GitHub Actions para ejecutar OpenCode V2 (v2.4.2) mediante /oc en Issues.
-# Incluye sistema de resiliencia ante fallos por cuota/límite de tasa:
-# - Nota: GitHub bloquea la escritura en GitHub Cache (`actions/cache`) en eventos `issue_comment`
-#   e `issues` ("cache write denied: token has no writable scopes"), por lo que el estado
-#   intermedio (`video-projects/`, `output/` y la sesión de OpenCode) se guarda y restaura
+# Conectado directamente a NVIDIA NIM (`integrate.api.nvidia.com`) usando `NVIDIA_API_KEY`,
+# sin OpenRouter y sin timeouts artificiales para permitir razonamiento largo y renders complejos.
+# - El estado intermedio (`video-projects/`, `output/` y la sesión de OpenCode) se guarda y restaura
 #   siempre (`if: always()`) usando Artifacts de GitHub Actions (`upload-artifact` / `download-artifact`).
-# - Si el modelo se queda sin cuota, al re-ejecutar el job ("Re-run") o comentar `/oc continúa`,
-#   descarga el último Artifact del Issue y retoma la misma sesión sin empezar desde cero.
+# - Si una ejecución se interrumpe por límite temporal de tasa o error, al re-ejecutar el job ("Re-run")
+#   o comentar `/oc continúa`, descarga el último Artifact del Issue y retoma la misma sesión.
 
 name: OpenCode Video Editor
 
@@ -33,7 +32,7 @@ jobs:
           contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Sin timeout-minutes personalizado: usa el máximo permitido por el runner para no cortar renders ni razonamientos largos.
     permissions:
       actions: read
       contents: write
@@ -47,16 +46,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      # 2. Configura Node.js y herramientas multimedia (FFmpeg, ImageMagick, Python)
+      # 2. Configura Node.js y herramientas multimedia (FFmpeg, ImageMagick, Python, curl)
       - name: Configurar Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Instalar herramientas de video y audio (FFmpeg, ImageMagick, Python)
+      - name: Instalar herramientas de video y audio (FFmpeg, ImageMagick, Python, curl)
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y ffmpeg imagemagick python3 python3-pip jq
+          sudo apt-get install -y ffmpeg imagemagick python3 python3-pip jq curl
 
       # 3. Instala OpenCode V2 (v2.4.2) y lo agrega al PATH
       - name: Instalar OpenCode CLI v2.4.2
@@ -124,34 +123,33 @@ jobs:
           echo "restored=$RESTORED" >> "$GITHUB_OUTPUT"
           echo "✅ Estado previo restaurado: $RESTORED"
 
-      # 5. Verifica que exista el secreto OPENROUTER_API_KEY
-      - name: Validar OPENROUTER_API_KEY
+      # 5. Verifica que exista el secreto NVIDIA_API_KEY
+      - name: Validar NVIDIA_API_KEY
         id: check-key
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
-          if [ -z "$OPENROUTER_API_KEY" ]; then
+          if [ -z "$NVIDIA_API_KEY" ]; then
             echo "missing_key=true" >> "$GITHUB_OUTPUT"
-            echo "::error::Falta configurar el secreto OPENROUTER_API_KEY en Settings > Secrets and variables > Actions."
+            echo "::error::Falta configurar el secreto NVIDIA_API_KEY en Settings > Secrets and variables > Actions."
           else
             echo "missing_key=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Avisar en el Issue si falta OPENROUTER_API_KEY
+      - name: Avisar en el Issue si falta NVIDIA_API_KEY
         if: steps.check-key.outputs.missing_key == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
-          gh issue comment "$ISSUE_NUMBER" --body "⚠️ No se encontró el secreto \`OPENROUTER_API_KEY\`. Agrégalo en **Settings → Secrets and variables → Actions** (con tu API key \`sk-or-v1-...\` de OpenRouter) para que OpenCode v2 pueda ejecutarse."
+          gh issue comment "$ISSUE_NUMBER" --body "⚠️ No se encontró el secreto \`NVIDIA_API_KEY\`. Agrégalo en **Settings → Secrets and variables → Actions** (con tu API key \`nvapi-...\` de build.nvidia.com) para que OpenCode v2 pueda ejecutarse."
           exit 1
 
-      # 6. Ejecuta OpenCode v2 con sesión persistente por Issue, watchdog anti-bucle y fallback inteligente
+      # 6. Ejecuta OpenCode v2 con sesión persistente por Issue y respaldo en NVIDIA NIM (sin timeouts)
       - name: Ejecutar OpenCode v2 (video-director) con recuperación por Artifact
         id: run-opencode
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
           OPENCODE_FALLBACK_MODEL: ${{ vars.OPENCODE_FALLBACK_MODEL }}
           OPENCODE_AUDIO_MODEL: ${{ vars.OPENCODE_AUDIO_MODEL }}
@@ -165,8 +163,8 @@ jobs:
         run: |
           # ID de sesión determinista para este Issue (debe iniciar con "ses" en OpenCode v2)
           SESSION_ID="ses_issue_${ISSUE_NUMBER}"
-          PRIMARY_MODEL="${OPENCODE_MODEL:-openrouter/particle-ai/particle-1:free}"
-          FALLBACK_MODEL="${OPENCODE_FALLBACK_MODEL:-openrouter/nvidia/nemotron-3.5-super-vl:free}"
+          PRIMARY_MODEL="${OPENCODE_MODEL:-nvidia/moonshotai/kimi-k3.1-pro}"
+          FALLBACK_MODEL="${OPENCODE_FALLBACK_MODEL:-nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning}"
 
           if [ "$EVENT_NAME" = "issue_comment" ]; then
             RAW_CMD="$COMMENT_BODY"
@@ -197,14 +195,13 @@ jobs:
           EOF
           )
 
-          DAILY_QUOTA_HIT="false"
-
           run_oc() {
             local model="$1"
             local msg="$2"
             local attempt_log
             attempt_log=$(mktemp /tmp/opencode_attempt.XXXXXX)
 
+            # Ejecución sin límite de tiempo: espera lo que necesiten los modelos y FFmpeg/Remotion.
             opencode run \
               --standalone \
               --auto \
@@ -219,38 +216,11 @@ jobs:
             local tail_pid=$!
 
             local watchdog_reason=""
-            local start_ts
-            start_ts=$(date +%s)
-            local max_secs=900
 
             while kill -0 "$oc_pid" 2>/dev/null; do
-              if grep -qiE "free-models-per-day|add 10 credits|insufficient_quota|daily limit|monthly limit|payment required|exceeded your current quota" "$attempt_log"; then
-                watchdog_reason="daily_quota"
-                echo "🛑 Cuota diaria de OpenRouter agotada (free-models-per-day / créditos). Deteniendo OpenCode de inmediato para guardar caché..." | tee -a opencode-output.txt
-                pkill -TERM -P "$oc_pid" 2>/dev/null || true
-                kill -TERM "$oc_pid" 2>/dev/null || true
-                sleep 2
-                pkill -KILL -P "$oc_pid" 2>/dev/null || true
-                kill -KILL "$oc_pid" 2>/dev/null || true
-                break
-              fi
-
               if grep -qiE "retrying \(attempt ([3-9]|[0-9]{2,})\)" "$attempt_log"; then
                 watchdog_reason="retry_loop"
-                echo "🛑 Bucle de reintentos detectado (attempt >= 3). Deteniendo OpenCode para evitar bloqueo del Action..." | tee -a opencode-output.txt
-                pkill -TERM -P "$oc_pid" 2>/dev/null || true
-                kill -TERM "$oc_pid" 2>/dev/null || true
-                sleep 2
-                pkill -KILL -P "$oc_pid" 2>/dev/null || true
-                kill -KILL "$oc_pid" 2>/dev/null || true
-                break
-              fi
-
-              local now_ts
-              now_ts=$(date +%s)
-              if [ $((now_ts - start_ts)) -ge "$max_secs" ]; then
-                watchdog_reason="step_timeout"
-                echo "🛑 Límite de ${max_secs}s por ejecución alcanzado. Deteniendo OpenCode para guardar progreso en caché..." | tee -a opencode-output.txt
+                echo "🛑 Bucle de reintentos detectado (attempt >= 3). Deteniendo OpenCode para evitar bloqueo infinito..." | tee -a opencode-output.txt
                 pkill -TERM -P "$oc_pid" 2>/dev/null || true
                 kill -TERM "$oc_pid" 2>/dev/null || true
                 sleep 2
@@ -267,13 +237,8 @@ jobs:
             wait "$tail_pid" 2>/dev/null || true
             rm -f "$attempt_log"
 
-            if [ "$watchdog_reason" = "daily_quota" ]; then
-              DAILY_QUOTA_HIT="true"
-              return 42
-            elif [ "$watchdog_reason" = "retry_loop" ]; then
+            if [ "$watchdog_reason" = "retry_loop" ]; then
               return 43
-            elif [ "$watchdog_reason" = "step_timeout" ]; then
-              return 124
             fi
             return "$oc_exit"
           }
@@ -283,41 +248,35 @@ jobs:
           run_oc "$PRIMARY_MODEL" "$PROMPT"
           EXIT_CODE=$?
 
-          # Si el error fue límite temporal por minuto (no cuota diaria), espera 30s y reintenta 1 vez
-          if [ "$EXIT_CODE" -ne 0 ] && [ "$DAILY_QUOTA_HIT" != "true" ]; then
+          # Si el error fue límite temporal por minuto (429 RPM en NVIDIA NIM), espera 60s y reintenta 1 vez
+          if [ "$EXIT_CODE" -ne 0 ]; then
             if grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" opencode-output.txt; then
-              echo "⏳ Rate limit temporal detectado. Esperando 30s para reanudar sesión $SESSION_ID..." | tee -a opencode-output.txt
-              sleep 30
-              run_oc "$PRIMARY_MODEL" "La ejecución anterior se interrumpió por límite temporal. Revisa video-projects/ y checkpoint.json y continúa exactamente donde te quedaste sin repetir pasos ya listos."
+              echo "⏳ Rate limit temporal detectado en NVIDIA NIM. Esperando 60s para reanudar sesión $SESSION_ID..." | tee -a opencode-output.txt
+              sleep 60
+              run_oc "$PRIMARY_MODEL" "La ejecución anterior se interrumpió por límite temporal de peticiones. Revisa video-projects/ y checkpoint.json y continúa exactamente donde te quedaste sin repetir pasos ya listos."
               EXIT_CODE=$?
             fi
           fi
 
-          # Solo intenta el modelo de respaldo si:
-          # - No es cuota diaria global de :free en la misma clave, O el respaldo NO termina en :free
+          # Si falla el modelo principal, intenta continuar con el modelo omnimodal de respaldo
           if [ "$EXIT_CODE" -ne 0 ] && [ -n "$FALLBACK_MODEL" ] && [ "$FALLBACK_MODEL" != "$PRIMARY_MODEL" ]; then
-            if [ "$DAILY_QUOTA_HIT" = "true" ] && [[ "$FALLBACK_MODEL" == *":free" ]]; then
-              echo "⏭️ Omitiendo fallback ($FALLBACK_MODEL) porque free-models-per-day aplica a todos los modelos :free de la misma cuenta OpenRouter." | tee -a opencode-output.txt
-            else
-              echo "🔄 Intentando continuar sesión $SESSION_ID con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
-              run_oc "$FALLBACK_MODEL" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto."
-              EXIT_CODE=$?
-            fi
+            echo "🔄 Intentando continuar sesión $SESSION_ID con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
+            run_oc "$FALLBACK_MODEL" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto."
+            EXIT_CODE=$?
           fi
           set -e
 
-          # Clasifica si el fallo final fue por cuota / rate-limit para informar claramente en el Issue
+          # Clasifica si el fallo final fue por límite de tasa / cuota para informar claramente en el Issue
           QUOTA_HIT="false"
-          if [ "$EXIT_CODE" -ne 0 ] && { [ "$DAILY_QUOTA_HIT" = "true" ] || grep -qiE "free-models-per-day|add 10 credits|quota|rate.?limit|429|limit exceeded|insufficient_quota|credit|billing|resource_exhausted" opencode-output.txt; }; then
+          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "quota|rate.?limit|429|limit exceeded|insufficient_quota|credit|billing|resource_exhausted" opencode-output.txt; then
             QUOTA_HIT="true"
           fi
 
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
           echo "quota_hit=$QUOTA_HIT" >> "$GITHUB_OUTPUT"
-          echo "daily_quota=$DAILY_QUOTA_HIT" >> "$GITHUB_OUTPUT"
           echo "session_id=$SESSION_ID" >> "$GITHUB_OUTPUT"
 
-      # 7. GUARDA SIEMPRE el progreso y sesión como Artifact (GitHub bloquea caché en issue_comment)
+      # 7. GUARDA SIEMPRE el progreso y sesión como Artifact
       - name: Empaquetar progreso y sesión del Issue (incluso si falla)
         id: pack-state
         if: always() && steps.check-key.outputs.missing_key == 'false'
@@ -364,7 +323,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # 9. Responde en el Issue con el resultado o instrucciones claras de reanudación si se agotó la cuota
+      # 9. Responde en el Issue con el resultado o instrucciones claras de reanudación
       - name: Responder en el Issue
         if: always() && steps.check-key.outputs.missing_key == 'false'
         env:
@@ -372,7 +331,6 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           EXIT_CODE: ${{ steps.run-opencode.outputs.exit_code }}
           QUOTA_HIT: ${{ steps.run-opencode.outputs.quota_hit }}
-          DAILY_QUOTA: ${{ steps.run-opencode.outputs.daily_quota }}
           SESSION_ID: ${{ steps.run-opencode.outputs.session_id }}
           STATE_SAVED: ${{ steps.pack-state.outputs.has_state }}
           UPLOAD_OUTCOME: ${{ steps.upload-state.outcome }}
@@ -392,12 +350,9 @@ jobs:
           if [ "$EXIT_CODE" = "0" ]; then
             HEADER="### ✅ Resultado de OpenCode (v2.4.2)"
             FOOTER=""
-          elif [ "$DAILY_QUOTA" = "true" ]; then
-            HEADER="### ⏸️ Ejecución detenida automáticamente: límite diario de modelos gratuitos en OpenRouter"
-            FOOTER=$'\n\n---\n🛑 El watchdog detuvo OpenCode de inmediato al detectar `free-models-per-day` (para evitar reintentos en bucle).\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó cuando se renueve tu cuota diaria (o tras añadir créditos/cambiar modelo):\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
           elif [ "$QUOTA_HIT" = "true" ]; then
-            HEADER="### ⏸️ Ejecución pausada por cuota o límite del modelo"
-            FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó cuando se restablezca tu cuota:\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
+            HEADER="### ⏸️ Ejecución pausada por límite temporal de NVIDIA NIM"
+            FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó:\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
           else
             HEADER="### ⚠️ OpenCode terminó con errores (código $EXIT_CODE)"
             FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPuedes reintentar con **Re-run failed jobs** o comentando `/oc continúa`.'

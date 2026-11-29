@@ -1,7 +1,7 @@
 ---
 description: Subagente especialista en buscar efectos de sonido e imágenes libres de derechos en la web, sincronizarlos con animaciones/cortes y mezclar audio con ducking.
 mode: subagent
-model: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+model: nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
 permissions:
   - action: webfetch
     resource: "*"

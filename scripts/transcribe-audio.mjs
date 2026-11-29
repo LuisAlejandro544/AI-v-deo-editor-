@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 /**
- * Transcriptor de audio con NVIDIA Nemotron 3 Nano Omni vía OpenRouter.
+ * Transcriptor de audio con NVIDIA Nemotron 3 Nano Omni vía NVIDIA NIM usando `curl`.
  *
- * Extrae el audio de un video/audio con FFmpeg en formato MP3 mono a 16 kHz,
- * lo divide en fragmentos seguros (chunks) para no exceder límites de payload
- * ni degradar la precisión temporal, y consulta `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`
- * usando `input_audio` en base64.
- *
- * Genera un JSON compatible directamente con `cut-silences.mjs` y
- * `find-cut-candidates.mjs` (`{ words: [{ text, start, end, type: "word" }], audio_duration_secs }`),
- * y opcionalmente un archivo `.srt`.
+ * Lógica del script:
+ * 1. Extrae el audio de un video/audio con FFmpeg en formato MP3 mono a 16 kHz.
+ * 2. Lo divide en fragmentos seguros (chunks) para no exceder límites de payload
+ *    ni degradar la precisión temporal.
+ * 3. Envía cada fragmento por `curl` (sin timeout, con `stream: true` y razonamiento medio
+ *    `reasoning_budget: 8192`) a `https://integrate.api.nvidia.com/v1/chat/completions`
+ *    usando `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`.
+ * 4. Ensambla la respuesta SSE, valida el JSON de palabras con timestamps y genera
+ *    el archivo compatible con `cut-silences.mjs` / `find-cut-candidates.mjs` y `.srt` opcional.
  *
  * Código de salida especial:
- *   42 -> Cuota diaria o créditos agotados en OpenRouter (`free-models-per-day`)
+ *   42 -> Cuota agotada en NVIDIA NIM
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,13 +24,15 @@ import { argv, env, exit } from "node:process";
 import {
   buildAudioChunks,
   buildSrtFromWords,
-  classifyOpenRouterError,
+  classifyNvidiaError,
   normalizeChunkWords,
   parseModelTranscriptJson,
+  parseSseChatCompletion,
 } from "./lib/audio-transcript.mjs";
 
-const DEFAULT_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free";
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const DEFAULT_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning";
+const NVIDIA_NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
+const STATUS_MARKER = "__NVIDIA_HTTP_STATUS__:";
 
 function die(msg, code = 1) {
   console.error(msg);
@@ -122,7 +125,53 @@ async function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function transcribeChunkWithOpenRouter({ apiKey, model, mp3Path, language, chunkDuration }) {
+/**
+ * Ejecuta `curl` contra NVIDIA NIM sin límite de tiempo (`--max-time` omitido)
+ * usando streaming SSE (`Accept: text/event-stream`) y razonamiento medio.
+ */
+function invokeNvidiaNimWithCurl({ apiKey, payloadPath }) {
+  const res = spawnSync(
+    "curl",
+    [
+      "-sS",
+      "-N",
+      "-w",
+      `\n${STATUS_MARKER}%{http_code}`,
+      NVIDIA_NIM_URL,
+      "-H",
+      `Authorization: Bearer ${apiKey}`,
+      "-H",
+      "Content-Type: application/json",
+      "-H",
+      "Accept: text/event-stream",
+      "-d",
+      `@${payloadPath}`,
+    ],
+    {
+      encoding: "utf8",
+      maxBuffer: 50 * 1024 * 1024,
+    },
+  );
+
+  if (res.error) {
+    throw new Error(`No se pudo ejecutar curl: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    throw new Error(`curl falló (código ${res.status}): ${res.stderr?.trim() || "error de red"}`);
+  }
+
+  const rawOutput = res.stdout || "";
+  const markerIndex = rawOutput.lastIndexOf(`\n${STATUS_MARKER}`);
+  if (markerIndex === -1) {
+    return { status: 0, body: rawOutput };
+  }
+
+  const body = rawOutput.slice(0, markerIndex);
+  const statusStr = rawOutput.slice(markerIndex + 1 + STATUS_MARKER.length).trim();
+  return { status: Number(statusStr) || 0, body };
+}
+
+async function transcribeChunkWithNvidia({ apiKey, model, mp3Path, payloadPath, language, chunkDuration }) {
   const audioBase64 = readFileSync(mp3Path).toString("base64");
   const langHint =
     language && language !== "auto"
@@ -141,9 +190,6 @@ async function transcribeChunkWithOpenRouter({ apiKey, model, mp3Path, language,
   ].join("\n");
 
   const payload = {
-    model,
-    temperature: 0,
-    max_tokens: 16384,
     messages: [
       {
         role: "user",
@@ -159,59 +205,47 @@ async function transcribeChunkWithOpenRouter({ apiKey, model, mp3Path, language,
         ],
       },
     ],
+    model,
+    max_tokens: 65536,
+    reasoning_budget: 8192,
+    stream: true,
+    temperature: 0.6,
+    top_p: 0.95,
   };
 
-  // Máximo 2 intentos (1 reintento corto solo ante rate limit temporal, nunca bucle infinito).
+  writeFileSync(payloadPath, JSON.stringify(payload));
+
+  // Máximo 2 intentos (1 reintento breve ante rate limit temporal, nunca bucle infinito).
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const response = await fetch(OPENROUTER_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "X-Title": "OpenCode Video Studio Audio Transcriber",
-      },
-      body: JSON.stringify(payload),
-    });
+    const { status, body } = invokeNvidiaNimWithCurl({ apiKey, payloadPath });
 
-    const rawBody = await response.text();
-    if (!response.ok) {
-      const classified = classifyOpenRouterError(response.status, rawBody);
-      if (classified.kind === "daily_quota") {
-        die(`OpenRouter cuota diaria agotada: ${classified.message}`, 42);
+    if (status < 200 || status >= 300) {
+      const classified = classifyNvidiaError(status, body);
+      if (classified.kind === "quota") {
+        die(`NVIDIA NIM cuota agotada: ${classified.message}`, 42);
       }
       if (classified.retryable && attempt === 1) {
-        console.error(`Rate limit temporal en OpenRouter; reintentando una vez en 6s...`);
-        await sleep(6000);
+        console.error("Rate limit temporal en NVIDIA NIM; reintentando una vez en 10s...");
+        await sleep(10000);
         continue;
       }
-      die(`Error de OpenRouter (${response.status}): ${classified.message}`, 1);
+      die(`Error de NVIDIA NIM (${status}): ${classified.message}`, 1);
     }
 
-    let data;
-    try {
-      data = JSON.parse(rawBody);
-    } catch {
-      die(`Respuesta no-JSON desde OpenRouter: ${rawBody.slice(0, 300)}`);
-    }
-
-    if (data?.error) {
-      const classified = classifyOpenRouterError(429, JSON.stringify(data.error));
-      if (classified.kind === "daily_quota") {
-        die(`OpenRouter cuota diaria agotada: ${classified.message}`, 42);
+    const { content, error } = parseSseChatCompletion(body);
+    if (error) {
+      const classified = classifyNvidiaError(429, JSON.stringify(error));
+      if (classified.kind === "quota") {
+        die(`NVIDIA NIM cuota agotada: ${classified.message}`, 42);
       }
       if (classified.retryable && attempt === 1) {
-        await sleep(6000);
+        await sleep(10000);
         continue;
       }
-      die(`OpenRouter devolvió error: ${classified.message}`, 1);
+      die(`NVIDIA NIM devolvió error: ${classified.message}`, 1);
     }
 
-    const content = data?.choices?.[0]?.message?.content;
-    const textContent = Array.isArray(content)
-      ? content.map((c) => (typeof c === "string" ? c : c?.text ?? "")).join("\n")
-      : String(content ?? "");
-
-    return parseModelTranscriptJson(textContent);
+    return parseModelTranscriptJson(content);
   }
 
   die("No se pudo obtener transcripción tras reintentar.", 1);
@@ -219,9 +253,9 @@ async function transcribeChunkWithOpenRouter({ apiKey, model, mp3Path, language,
 
 async function main() {
   const opts = parseCliArgs(argv.slice(2));
-  const apiKey = env.OPENROUTER_API_KEY?.trim();
+  const apiKey = env.NVIDIA_API_KEY?.trim();
   if (!apiKey) {
-    die("Falta la variable de entorno OPENROUTER_API_KEY para transcribir audio.", 1);
+    die("Falta la variable de entorno NVIDIA_API_KEY para transcribir audio.", 1);
   }
 
   const inputPath = resolve(opts.input);
@@ -243,12 +277,14 @@ async function main() {
   try {
     for (const chunk of chunks) {
       const mp3Path = join(workTmp, `chunk_${chunk.index}.mp3`);
+      const payloadPath = join(workTmp, `payload_${chunk.index}.json`);
       extractChunkMp3(inputPath, mp3Path, chunk.start, chunk.duration);
 
-      const parsed = await transcribeChunkWithOpenRouter({
+      const parsed = await transcribeChunkWithNvidia({
         apiKey,
         model: opts.model,
         mp3Path,
+        payloadPath,
         language: detectedLanguage || opts.language,
         chunkDuration: chunk.duration,
       });
