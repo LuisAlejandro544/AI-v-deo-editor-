@@ -109,7 +109,7 @@
     { "action": "skill", "resource": "*", "effect": "allow" },
     { "action": "subagent", "resource": "*", "effect": "allow" },
     { "action": "webfetch", "resource": "*", "effect": "allow" },
-    { "action": "websearch", "resource": "*", "effect": "allow" },
+    { "action": "websearch", "resource": "*", "effect": "deny" },
     { "action": "question", "resource": "*", "effect": "allow" }
   ]
 }

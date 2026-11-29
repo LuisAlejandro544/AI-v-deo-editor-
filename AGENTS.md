@@ -19,7 +19,8 @@ Cuando recibas una instrucción de edición (por `/oc` o en consola):
 6. **Retoques finales y QA (`@final-mastering-qa`)**: Ajusta color, nitidez, normalización de volumen (`loudnorm` -14 LUFS YouTube / -16 LUFS Reels), verifica sincronía A/V e inspecciona frames renderizados antes de entregar en `output/`.
 
 ## Reglas obligatorias
-- **Nunca sobrescribas el video original** en `input/`; trabaja siempre en `video-projects/<slug>/` y exporta el resultado final en `output/`.
+- **Nunca sobrescribas ni escribas archivos intermedios dentro de `input/`:** `input/` es solo lectura (nunca guardes ahí archivos `*_loudnorm.mp4` ni temporales). Trabaja siempre en `video-projects/<slug>/` y exporta los entregables finales únicamente en `output/`.
+- **Prohibido usar `websearch` (Exa está deshabilitado/es de pago):** Para buscar recursos o consultar la web usa **`webfetch`** o **`curl`** en terminal (por ejemplo las APIs públicas gratuitas de Openverse o Wikimedia Commons).
 - **Checkpoints por fase (recuperación ante fallos de cuota):** Mantén actualizado `video-projects/<slug>/checkpoint.json` marcando cada etapa terminada (`probe`, `silence_cut`, `motion_zoom`, `web_sfx_media`, `thumbnail`, `final_qa`) junto con las rutas generadas. Al iniciar o reanudar desde caché, verifica primero `checkpoint.json` y los archivos ya presentes con `ffprobe` para **saltarte cualquier etapa ya completada y válida** y seguir exactamente donde se quedó.
 - **Prohibido usar animaciones lineales robóticas** o fades genéricos de 1 propiedad: usa curvas de aceleración (`easeOutCubic`, `spring`) y combina movimiento + opacidad + sonido.
 - **Inspección visual ligera (evita bloqueo de seguridad en API):** Nunca leas más de 1–2 imágenes en un mismo turno con `Read`, ni leas PNGs grandes sin comprimir; usa hojas de contacto JPEG compactas (`<= 1280px` de ancho, `scale=320:-2`) y `ffprobe` para analizar el video.

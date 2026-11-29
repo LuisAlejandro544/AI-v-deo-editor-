@@ -11,7 +11,7 @@ Esta skill permite:
 2. Crear miniaturas profesionales a partir de un video o combinando objetos/logos/imágenes colocados en `input/`.
 
 ## 1. Búsqueda y Descarga de Imágenes Web sin Marcas de Agua
-Usa la API pública de **Openverse** (`https://api.openverse.org/v1/images/`) o **Wikimedia Commons** (`https://commons.wikimedia.org/w/api.php`), verificando siempre dimensiones (`width >= 1000`), formato válido (`file <imagen>`) y ausencia de errores HTTP:
+Usa **`webfetch`** o **`curl`** en terminal (nunca `websearch`, que está deshabilitado) consultando la API pública de **Openverse** (`https://api.openverse.org/v1/images/`) o **Wikimedia Commons** (`https://commons.wikimedia.org/w/api.php`), verificando siempre dimensiones (`width >= 1000`), formato válido (`file <imagen>`) y ausencia de errores HTTP:
 
 ```bash
 # Buscar imágenes en Openverse (sin API key requerida para consultas básicas)

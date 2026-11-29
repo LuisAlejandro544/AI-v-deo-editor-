@@ -1,7 +1,7 @@
 ---
 description: Subagente especialista en retoques finales, corrección de color, masterización de audio (-14/-16 LUFS), fades y control de calidad (QA) del video final.
 mode: subagent
-model: nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+model: nvidia/minimaxai/minimax-m3.1-flash
 permissions:
   - action: skill
     resource: "audio-mixing-mastering"

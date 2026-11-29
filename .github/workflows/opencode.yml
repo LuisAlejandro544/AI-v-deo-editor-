@@ -32,9 +32,11 @@ jobs:
           contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
       )
     runs-on: ubuntu-latest
+    # Permite escribir en GitHub Actions Cache incluso en eventos issues/issue_comment (solo OWNER/MEMBER/COLLABORATOR).
+    cache-mode: write
     # Sin timeout-minutes personalizado: usa el máximo permitido por el runner para no cortar renders ni razonamientos largos.
     permissions:
-      actions: read
+      actions: write
       contents: write
       issues: write
       id-token: write
@@ -55,21 +57,41 @@ jobs:
       - name: Instalar herramientas de video y audio (FFmpeg, ImageMagick, Python, curl)
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y ffmpeg imagemagick python3 python3-pip jq curl
+          sudo apt-get install -y ffmpeg imagemagick python3 python3-pip python3-pil python3-numpy jq curl
 
-      # 3. Instala OpenCode V2 (v2.4.2) y lo agrega al PATH
+      # 3. Restaura o instala OpenCode V2 (v2.4.2) usando caché de Actions y lo agrega al PATH
+      - name: Cachear binario de OpenCode v2.4.2
+        uses: actions/cache@v4
+        with:
+          path: ~/.opencode/bin
+          key: opencode-bin-Linux-X64-v2.4.2
+
       - name: Instalar OpenCode CLI v2.4.2
         run: |
-          if ! command -v opencode >/dev/null 2>&1; then
+          if [ ! -x "$HOME/.opencode/bin/opencode" ]; then
             curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.4.2
           fi
 
       - name: Agregar OpenCode al PATH
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
-      # 4. Prepara directorios y restaura estado previo del Issue desde Artifact (si existe)
+      # 4. Prepara directorios y restaura estado previo del Issue desde Caché y/o Artifact
       - name: Preparar directorios de trabajo
-        run: mkdir -p input output video-projects ~/.local/share/opencode ~/.local/state/opencode
+        run: mkdir -p input input/output output video-projects ~/.local/share/opencode ~/.local/state/opencode
+
+      - name: Restaurar caché de progreso y sesión del Issue
+        id: restore-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            video-projects
+            output
+            ~/.local/share/opencode
+            ~/.local/state/opencode
+          key: opencode-work-issue-${{ github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            opencode-work-issue-${{ github.event.issue.number }}-
 
       - name: Buscar estado previo guardado del Issue
         id: find-prev-state
@@ -174,10 +196,10 @@ jobs:
 
           USER_INSTRUCTION=$(printf '%s' "$RAW_CMD" | sed -E 's/.*\/(oc|opencode)[[:space:]]*//I')
 
-          # Detecta si existe progreso previo restaurado desde Artifact
+          # Detecta si existe progreso previo restaurado desde Caché o Artifact
           RESUME_NOTE=""
-          if [ "$RESTORED_STATE" = "true" ] || [ "$RUN_ATTEMPT" -gt 1 ] || [ -n "$(find video-projects -mindepth 1 -maxdepth 2 2>/dev/null)" ]; then
-            RESUME_NOTE="AVISO DE RECUPERACIÓN: Se restauraron archivos previos en video-projects/ y output/ junto con la sesión $SESSION_ID desde el Artifact anterior. Antes de procesar nada, revisa checkpoint.json y los archivos existentes con ffprobe; NO repitas fases ya completadas y continúa únicamente con los pasos faltantes."
+          if [ "$RESTORED_STATE" = "true" ] || [ "${{ steps.restore-cache.outputs.cache-hit }}" = "true" ] || [ "$RUN_ATTEMPT" -gt 1 ] || [ -n "$(find video-projects -mindepth 1 -maxdepth 2 2>/dev/null)" ]; then
+            RESUME_NOTE="AVISO DE RECUPERACIÓN: Se restauraron archivos previos en video-projects/ y output/ junto con la sesión $SESSION_ID desde Caché/Artifact. Antes de procesar nada, revisa checkpoint.json y los archivos existentes con ffprobe; NO repitas fases ya completadas y continúa únicamente con los pasos faltantes."
           fi
 
           PROMPT=$(cat <<EOF
@@ -191,7 +213,11 @@ jobs:
 
           $RESUME_NOTE
 
-          Trabaja siguiendo AGENTS.md, tus skills instaladas (.agents/skills y .opencode/skills) y tus subagentes (@silence-cutter, @motion-zoom-editor, @web-sfx-media, @thumbnail-creator, @final-mastering-qa). Guarda cada avance en video-projects/<slug>/checkpoint.json y los entregables finales en output/.
+          Trabaja siguiendo AGENTS.md, tus skills instaladas (.agents/skills y .opencode/skills) y tus subagentes (@silence-cutter, @motion-zoom-editor, @web-sfx-media, @thumbnail-creator, @final-mastering-qa).
+          REGLAS CRÍTICAS DE EJECUCIÓN:
+          - NUNCA uses la herramienta websearch (Exa está deshabilitado). Usa webfetch o curl en terminal (ej. Openverse API / Wikimedia Commons).
+          - NUNCA escribas archivos temporales ni normalizados dentro de input/ (usa siempre video-projects/<slug>/ para intermedios y output/ para los entregables finales).
+          - Guarda cada avance en video-projects/<slug>/checkpoint.json y los entregables finales en output/.
           EOF
           )
 
@@ -222,6 +248,17 @@ jobs:
               if grep -qiE "retrying \(attempt ([3-9]|[0-9]{2,})\)" "$attempt_log"; then
                 watchdog_reason="retry_loop"
                 echo "🛑 Bucle de reintentos detectado (attempt >= 3). Deteniendo OpenCode para evitar bloqueo infinito..." | tee -a opencode-output.txt
+                pkill -TERM -P "$oc_pid" 2>/dev/null || true
+                kill -TERM "$oc_pid" 2>/dev/null || true
+                sleep 2
+                pkill -KILL -P "$oc_pid" 2>/dev/null || true
+                kill -KILL "$oc_pid" 2>/dev/null || true
+                break
+              fi
+
+              if [ "$(grep -c 'Invalid arguments for tool "execute"' "$attempt_log" 2>/dev/null || echo 0)" -ge 8 ]; then
+                watchdog_reason="tool_schema_loop"
+                echo "🛑 Bucle de errores en argumentos de herramienta execute detectado (>= 8). Deteniendo intento..." | tee -a opencode-output.txt
                 pkill -TERM -P "$oc_pid" 2>/dev/null || true
                 kill -TERM "$oc_pid" 2>/dev/null || true
                 sleep 2
@@ -271,11 +308,11 @@ jobs:
 
           # Si falla el modelo principal, intenta continuar con el modelo omnimodal de respaldo
           if [ "$EXIT_CODE" -ne 0 ] && [ -n "$FALLBACK_MODEL" ] && [ "$FALLBACK_MODEL" != "$PRIMARY_MODEL" ]; then
-            if grep -qiE "content safety|safety screening" /tmp/last_attempt.txt; then
+            if grep -qiE "content safety|safety screening|Web Search" /tmp/last_attempt.txt; then
               ACTIVE_SESSION="${SESSION_ID}_fb_$(date +%s)"
             fi
             echo "🔄 Intentando continuar sesión $ACTIVE_SESSION con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
-            run_oc "$FALLBACK_MODEL" "$ACTIVE_SESSION" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto sin leer múltiples PNGs de golpe."
+            run_oc "$FALLBACK_MODEL" "$ACTIVE_SESSION" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto sin leer múltiples PNGs de golpe. IMPORTANTE: nunca uses websearch (usa webfetch o curl), y si llamas a la herramienta execute pasa el argumento \"code\" (nunca \"command\")."
             EXIT_CODE=$?
           fi
           set -e
@@ -291,7 +328,20 @@ jobs:
           echo "quota_hit=$QUOTA_HIT" >> "$GITHUB_OUTPUT"
           echo "session_id=$ACTIVE_SESSION" >> "$GITHUB_OUTPUT"
 
-      # 7. GUARDA SIEMPRE el progreso y sesión como Artifact
+      # 7. GUARDA SIEMPRE el progreso y sesión en Caché de Actions Y como Artifact
+      - name: Guardar progreso y sesión en Caché de GitHub Actions
+        id: save-cache
+        if: always() && steps.check-key.outputs.missing_key == 'false'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            video-projects
+            output
+            ~/.local/share/opencode
+            ~/.local/state/opencode
+          key: opencode-work-issue-${{ github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Empaquetar progreso y sesión del Issue (incluso si falla)
         id: pack-state
         if: always() && steps.check-key.outputs.missing_key == 'false'
@@ -328,8 +378,9 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      # 8. Sube cualquier archivo en output/ como Artifact (si alcanzó a generar algo)
+      # 8. Sube cualquier archivo en output/ como Artifact y también lo copia y sube a input/output/ en el repositorio
       - name: Subir archivos generados en output/
+        id: upload-output
         if: always() && steps.check-key.outputs.missing_key == 'false'
         uses: actions/upload-artifact@v4
         with:
@@ -338,7 +389,50 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # 9. Responde en el Issue con el resultado o instrucciones claras de reanudación
+      - name: Copiar resultados finales a input/output/ y subir al repositorio
+        id: push-output
+        if: always() && steps.check-key.outputs.missing_key == 'false'
+        run: |
+          PUSHED="false"
+          PUSHED_FILES=""
+          SKIPPED_FILES=""
+
+          if [ -d output ]; then
+            mkdir -p input/output
+            while IFS= read -r -d '' f; do
+              rel="${f#output/}"
+              size=$(stat -c%s "$f" 2>/dev/null || echo 0)
+              if [ "$size" -lt 99614720 ]; then
+                dest="input/output/$rel"
+                mkdir -p "$(dirname "$dest")"
+                cp -f "$f" "$dest"
+                PUSHED_FILES="${PUSHED_FILES}${dest}, "
+              else
+                SKIPPED_FILES="${SKIPPED_FILES}${f} ($((size / 1048576)) MB), "
+              fi
+            done < <(find output -maxdepth 3 -type f ! -name '.gitkeep' -print0)
+
+            if [ -n "$PUSHED_FILES" ]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add -f input/output/
+              if ! git diff --cached --quiet; then
+                git commit -m "Agrega resultado final del Issue #${{ github.event.issue.number }} en input/output/ [skip ci]"
+                git pull --rebase --autostash -X theirs origin main || true
+                if git push origin HEAD:main; then
+                  PUSHED="true"
+                else
+                  echo "::warning::No se pudo hacer push de input/output/ al repositorio."
+                fi
+              fi
+            fi
+          fi
+
+          echo "pushed=$PUSHED" >> "$GITHUB_OUTPUT"
+          echo "pushed_files=${PUSHED_FILES%, }" >> "$GITHUB_OUTPUT"
+          echo "skipped_files=${SKIPPED_FILES%, }" >> "$GITHUB_OUTPUT"
+
+      # 9. Responde en el Issue con el resultado, estado de caché/artifact y archivos en input/output/
       - name: Responder en el Issue
         if: always() && steps.check-key.outputs.missing_key == 'false'
         env:
@@ -349,6 +443,10 @@ jobs:
           SESSION_ID: ${{ steps.run-opencode.outputs.session_id }}
           STATE_SAVED: ${{ steps.pack-state.outputs.has_state }}
           UPLOAD_OUTCOME: ${{ steps.upload-state.outcome }}
+          CACHE_OUTCOME: ${{ steps.save-cache.outcome }}
+          REPO_PUSHED: ${{ steps.push-output.outputs.pushed }}
+          PUSHED_FILES: ${{ steps.push-output.outputs.pushed_files }}
+          SKIPPED_FILES: ${{ steps.push-output.outputs.skipped_files }}
         run: |
           if [ -s opencode-output.txt ]; then
             RESPONSE=$(tail -c 55000 opencode-output.txt)
@@ -356,15 +454,30 @@ jobs:
             RESPONSE="No se generó salida de texto."
           fi
 
-          if [ "$STATE_SAVED" = "true" ] && [ "$UPLOAD_OUTCOME" = "success" ]; then
-            SAVE_NOTE="💾 **Tu progreso y sesión fueron guardados en Artifact** (\`opencode-state-issue-${ISSUE_NUMBER}-${{ github.run_id }}-${{ github.run_attempt }}\`: \`$SESSION_ID\`, \`video-projects/\` y \`output/\`)."
+          SAVE_PARTS=()
+          if [ "$CACHE_OUTCOME" = "success" ]; then
+            SAVE_PARTS+=("⚡ **Caché de Actions:** guardada (\`opencode-work-issue-${ISSUE_NUMBER}-${{ github.run_id }}-${{ github.run_attempt }}\`)")
           else
-            SAVE_NOTE="⚠️ No hubo archivos nuevos de estado para guardar o falló la subida del Artifact."
+            SAVE_PARTS+=("⚠️ **Caché de Actions:** no se pudo guardar (\`$CACHE_OUTCOME\`)")
           fi
+
+          if [ "$STATE_SAVED" = "true" ] && [ "$UPLOAD_OUTCOME" = "success" ]; then
+            SAVE_PARTS+=("💾 **Artifact de estado:** \`opencode-state-issue-${ISSUE_NUMBER}-${{ github.run_id }}-${{ github.run_attempt }}\` (\`$SESSION_ID\`, \`video-projects/\` y \`output/\`)")
+          else
+            SAVE_PARTS+=("⚠️ **Artifact de estado:** sin archivos nuevos o falló la subida")
+          fi
+
+          if [ "$REPO_PUSHED" = "true" ]; then
+            SAVE_PARTS+=("📁 **Repositorio (\`input/output/\`):** subido correctamente (\`$PUSHED_FILES\`)")
+          elif [ -n "$SKIPPED_FILES" ]; then
+            SAVE_PARTS+=("📦 **Repositorio:** omitido por superar 95 MB (\`$SKIPPED_FILES\`; descárgalo desde Artifacts)")
+          fi
+
+          SAVE_NOTE=$(printf '%s\n' "${SAVE_PARTS[@]}")
 
           if [ "$EXIT_CODE" = "0" ]; then
             HEADER="### ✅ Resultado de OpenCode (v2.4.2)"
-            FOOTER=""
+            FOOTER=$'\n\n---\n'"$SAVE_NOTE"
           elif [ "$QUOTA_HIT" = "true" ]; then
             HEADER="### ⏸️ Ejecución pausada por límite temporal de NVIDIA NIM"
             FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó:\n1. Toca **Re-run all jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
