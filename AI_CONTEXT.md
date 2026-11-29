@@ -9,9 +9,9 @@
    - Por eso `.github/workflows/opencode.yml` instala el CLI oficial (`https://opencode.ai/v2/install`, versión `2.4.2`) con caché en `~/.opencode/bin` y ejecuta `opencode run --standalone --auto --archived`.
    - La bandera `--standalone` evita intentar conectarse a un daemon persistente en CI, y `--auto` aprueba automáticamente las herramientas permitidas en `opencode.jsonc`.
 
-2. **Modelo por defecto (`opencode/mimo-v2.6-flash-free`):**
-   - Verificado en `opencode.ai/zen/v1/models` y `models.dev/api.json`: soporta entrada multimodal (`text`, `image`, `audio`, `video`) con costo 0.
-   - Su esquema declara `reasoning: true` con `reasoning_options: []` y `effort_updates: false`. Esto significa que el razonamiento ya viene activo por defecto, pero **no** acepta sufijos `#low`/`#medium`/`#high` (causarían `VariantUnavailableError`).
+2. **Modelos por defecto vía OpenRouter (`OPENROUTER_API_KEY`):**
+   - `openrouter/particle-ai/particle-1:free`: Modelo principal (`video-director`, `silence-cutter`, `web-sfx-media`) y por defecto en `opencode.jsonc`; soporta 1M de contexto, texto + imágenes y *tool calling* optimizado para terminal.
+   - `openrouter/nvidia/nemotron-3.5-super-vl:free`: Modelo asignado a efectos y revisión visual (`motion-zoom-editor`, `thumbnail-creator`, `final-mastering-qa`) y fallback automático en `.github/workflows/opencode.yml`; soporta texto + imágenes + video (262K contexto).
 
 3. **Separación estricta entre entorno de desarrollo y runtime de OpenCode:**
    - `AGENTS.md` (sin prefijo) es el archivo que OpenCode descubre y carga automáticamente para ejecutar el pipeline de video.

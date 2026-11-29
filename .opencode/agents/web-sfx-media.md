@@ -1,6 +1,7 @@
 ---
 description: Subagente especialista en buscar efectos de sonido e imágenes libres de derechos en la web, sincronizarlos con animaciones/cortes y mezclar audio con ducking.
 mode: subagent
+model: openrouter/particle-ai/particle-1:free
 permissions:
   - action: webfetch
     resource: "*"

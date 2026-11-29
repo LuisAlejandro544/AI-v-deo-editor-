@@ -4,7 +4,7 @@
 
 ## Fase 1 — Infraestructura Base (Completada)
 - [x] Workflow de GitHub Actions con OpenCode V2 (`v2.4.2`) activado con `/oc` en Issues.
-- [x] Autenticación mediante `OPENCODE_API_KEY` y modelo por defecto `opencode/mimo-v2.6-flash-free` (multimodal con soporte de audio/video).
+- [x] Autenticación mediante `OPENROUTER_API_KEY` con modelo principal `openrouter/particle-ai/particle-1:free` y modelo visual/respaldo `openrouter/nvidia/nemotron-3.5-super-vl:free`.
 - [x] Instalación de 19 *skills* profesionales (`.agents/skills/` y `.opencode/skills/`): `ffmpeg-skill`, suite oficial de Remotion, `cut-silences`, `cut-mistakes`, `openverse-sfx`, `sound-design-foley`, `audio-mixing-mastering`, `pro-zoom-and-motion` y `web-images-and-thumbnails`.
 - [x] Configuración del agente director (`video-director`) y 5 subagentes especializados.
 - [x] Limpieza de `.gitignore` para mantener el repo ligero (~4.09 MB).

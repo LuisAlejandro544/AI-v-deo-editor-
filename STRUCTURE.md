@@ -33,7 +33,7 @@
 ├── skills-lock.json                  # Registro de versiones de skills instaladas
 ├── .ignore                           # Oculta los docs de desarrollo a OpenCode (ripgrep/glob)
 ├── .gitignore                        # Excluye ~60 MB de extras de skills, temporales y outputs
-├── .env.example                      # Plantilla de variables (incluye OPENCODE_API_KEY)
+├── .env.example                      # Plantilla de variables (incluye OPENROUTER_API_KEY)
 ├── src/                              # Aplicación web mínima base del entorno (Hello World)
 └── [Docs solo para desarrollo]       # README.md, ROADMAP.md, STRUCTURE.md, AI_CONTEXT.md,
                                       # AGENTS_DEV.md, README_AI.md (bloqueados para OpenCode)

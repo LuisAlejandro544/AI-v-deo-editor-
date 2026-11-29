@@ -87,32 +87,33 @@ jobs:
           restore-keys: |
             opencode-work-issue-${{ github.event.issue.number }}-
 
-      # 5. Verifica que exista el secreto OPENCODE_API_KEY
-      - name: Validar OPENCODE_API_KEY
+      # 5. Verifica que exista el secreto OPENROUTER_API_KEY
+      - name: Validar OPENROUTER_API_KEY
         id: check-key
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          if [ -z "$OPENCODE_API_KEY" ]; then
+          if [ -z "$OPENROUTER_API_KEY" ]; then
             echo "missing_key=true" >> "$GITHUB_OUTPUT"
-            echo "::error::Falta configurar el secreto OPENCODE_API_KEY en Settings > Secrets and variables > Actions."
+            echo "::error::Falta configurar el secreto OPENROUTER_API_KEY en Settings > Secrets and variables > Actions."
           else
             echo "missing_key=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Avisar en el Issue si falta OPENCODE_API_KEY
+      - name: Avisar en el Issue si falta OPENROUTER_API_KEY
         if: steps.check-key.outputs.missing_key == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
-          gh issue comment "$ISSUE_NUMBER" --body "⚠️ No se encontró el secreto \`OPENCODE_API_KEY\`. Agrégalo en **Settings → Secrets and variables → Actions** para que OpenCode v2 pueda ejecutarse."
+          gh issue comment "$ISSUE_NUMBER" --body "⚠️ No se encontró el secreto \`OPENROUTER_API_KEY\`. Agrégalo en **Settings → Secrets and variables → Actions** (con tu API key \`sk-or-v1-...\` de OpenRouter) para que OpenCode v2 pueda ejecutarse."
           exit 1
 
-      # 6. Ejecuta OpenCode v2 con sesión persistente por Issue, reintento ante rate-limit y fallback opcional
+      # 6. Ejecuta OpenCode v2 con sesión persistente por Issue, reintento ante rate-limit y fallback automático
       - name: Ejecutar OpenCode v2 (video-director) con recuperación por caché
         id: run-opencode
         env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
           OPENCODE_FALLBACK_MODEL: ${{ vars.OPENCODE_FALLBACK_MODEL }}
@@ -127,7 +128,8 @@ jobs:
         run: |
           # ID de sesión determinista para este Issue (debe iniciar con "ses" en OpenCode v2)
           SESSION_ID="ses_issue_${ISSUE_NUMBER}"
-          PRIMARY_MODEL="${OPENCODE_MODEL:-opencode/mimo-v2.6-flash-free}"
+          PRIMARY_MODEL="${OPENCODE_MODEL:-openrouter/particle-ai/particle-1:free}"
+          FALLBACK_MODEL="${OPENCODE_FALLBACK_MODEL:-openrouter/nvidia/nemotron-3.5-super-vl:free}"
 
           if [ "$EVENT_NAME" = "issue_comment" ]; then
             RAW_CMD="$COMMENT_BODY"
@@ -188,10 +190,10 @@ jobs:
             fi
           fi
 
-          # Si sigue fallando por cuota y el usuario definió OPENCODE_FALLBACK_MODEL, reanuda con el modelo de respaldo
-          if [ "$EXIT_CODE" -ne 0 ] && [ -n "$OPENCODE_FALLBACK_MODEL" ]; then
-            echo "🔄 Intentando continuar sesión $SESSION_ID con modelo alternativo ($OPENCODE_FALLBACK_MODEL)..." | tee -a opencode-output.txt
-            run_oc "$OPENCODE_FALLBACK_MODEL" "El modelo anterior alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto."
+          # Si sigue fallando, reanuda con el modelo de respaldo (por defecto nvidia/nemotron-3.5-super-vl:free)
+          if [ "$EXIT_CODE" -ne 0 ] && [ -n "$FALLBACK_MODEL" ] && [ "$FALLBACK_MODEL" != "$PRIMARY_MODEL" ]; then
+            echo "🔄 Intentando continuar sesión $SESSION_ID con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
+            run_oc "$FALLBACK_MODEL" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto."
             EXIT_CODE=$?
           fi
           set -e

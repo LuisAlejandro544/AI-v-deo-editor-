@@ -1,6 +1,7 @@
 ---
 description: Subagente especialista en eliminar silencios, pausas muertas y aire innecesario manteniendo cortes naturales y audio sin clics.
 mode: subagent
+model: openrouter/particle-ai/particle-1:free
 permissions:
   - action: skill
     resource: "cut-silences"

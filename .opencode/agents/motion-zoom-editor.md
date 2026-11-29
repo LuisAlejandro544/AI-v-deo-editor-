@@ -1,6 +1,7 @@
 ---
 description: Subagente especialista en animaciones profesionales, zooms cinematográficos (punch-in, Ken Burns, focus pan), letras/subtítulos cinéticos y opacidades.
 mode: subagent
+model: openrouter/nvidia/nemotron-3.5-super-vl:free
 permissions:
   - action: skill
     resource: "pro-zoom-and-motion"

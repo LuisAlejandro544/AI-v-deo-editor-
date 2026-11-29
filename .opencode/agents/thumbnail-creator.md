@@ -1,6 +1,7 @@
 ---
 description: Subagente especialista en crear miniaturas profesionales de alto CTR a partir de frames del video o componiendo objetos e imágenes proporcionadas.
 mode: subagent
+model: openrouter/nvidia/nemotron-3.5-super-vl:free
 permissions:
   - action: webfetch
     resource: "*"

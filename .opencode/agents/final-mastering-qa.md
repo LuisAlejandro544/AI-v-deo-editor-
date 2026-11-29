@@ -1,6 +1,7 @@
 ---
 description: Subagente especialista en retoques finales, corrección de color, masterización de audio (-14/-16 LUFS), fades y control de calidad (QA) del video final.
 mode: subagent
+model: openrouter/nvidia/nemotron-3.5-super-vl:free
 permissions:
   - action: skill
     resource: "audio-mixing-mastering"
