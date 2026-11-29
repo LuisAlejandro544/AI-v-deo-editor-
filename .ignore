@@ -1,0 +1,9 @@
+# Archivos ocultos para las herramientas de búsqueda de OpenCode (ripgrep / glob / grep).
+# Estos documentos son exclusivos para el entorno de desarrollo humano y de nuestro IDE;
+# se suben al repositorio Git, pero OpenCode nunca los tomará en cuenta.
+README.md
+ROADMAP.md
+STRUCTURE.md
+AI_CONTEXT.md
+AGENTS_DEV.md
+README_AI.md

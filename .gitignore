@@ -1,0 +1,95 @@
+# Dependencias y compilación de Node / Vite / TypeScript
+node_modules/
+build/
+dist/
+coverage/
+.vite/
+.cache/
+*.tsbuildinfo
+
+# Caché y compilaciones temporales de Python (scripts de FFmpeg / audio)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Archivos intermedios y pesados de edición de video (no subir al repo)
+video-projects/
+output/*
+!output/.gitkeep
+.remotion/
+out/
+opencode-output.txt
+
+# Caché y logs locales de OpenCode
+.opencode/cache/
+.opencode/logs/
+
+# Artefactos de pruebas de navegador y entorno interno (no necesarios en el repo)
+.playwright-cli/
+.aistudio/
+
+# Archivos .png, .gif, demos, sitio web, docs, tests y plugins de otros IDEs dentro de .agents/skills/
+# (OpenCode solo necesita SKILL.md, scripts/, references/, templates/ y LICENSE para funcionar)
+.agents/skills/ffmpeg-skill/demos/
+.agents/skills/ffmpeg-skill/site/
+.agents/skills/ffmpeg-skill/docs/
+.agents/skills/ffmpeg-skill/tests/
+.agents/skills/ffmpeg-skill/assets/
+.agents/skills/ffmpeg-skill/evals/
+.agents/skills/ffmpeg-skill/brand/
+.agents/skills/ffmpeg-skill/.codex-plugin/
+.agents/skills/ffmpeg-skill/.claude-plugin/
+.agents/skills/ffmpeg-skill/.claude/
+.agents/skills/ffmpeg-skill/.cursor-plugin/
+.agents/skills/ffmpeg-skill/.clusterfuzzlite/
+.agents/skills/ffmpeg-skill/.github/
+.agents/skills/ffmpeg-skill/fuzz/
+.agents/skills/ffmpeg-skill/mcp/
+.agents/skills/ffmpeg-skill/examples/
+.agents/skills/ffmpeg-skill/bin/
+.agents/skills/ffmpeg-skill/skills/
+.agents/skills/ffmpeg-skill/CHANGELOG.md
+.agents/skills/ffmpeg-skill/README.md
+.agents/skills/ffmpeg-skill/README.ja.md
+.agents/skills/ffmpeg-skill/CONTRIBUTING.md
+.agents/skills/ffmpeg-skill/CODE_OF_CONDUCT.md
+.agents/skills/ffmpeg-skill/PRIVACY.md
+.agents/skills/ffmpeg-skill/SECURITY.md
+.agents/skills/ffmpeg-skill/AGENTS.md
+.agents/skills/ffmpeg-skill/gemini-extension.json
+.agents/skills/ffmpeg-skill/glama.json
+.agents/skills/ffmpeg-skill/server.json
+.agents/skills/ffmpeg-skill/package.json
+.agents/skills/ffmpeg-skill/.agents/
+.agents/skills/ffmpeg-skill/changelog.d/
+.agents/skills/ffmpeg-skill/.gitignore
+.agents/skills/ffmpeg-skill/.npmignore
+.agents/skills/ffmpeg-skill/.snyk
+.agents/skills/remotion-*/agents/
+.agents/skills/remotion-*/assets/
+.agents/skills/*/evals/
+.agents/skills/*/tests/
+.agents/skills/*/EVAL.md
+.agents/skills/*/README.md
+
+# Logs, archivos temporales y basura del sistema operativo
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Variables de entorno y secretos (solo se mantiene .env.example como plantilla)
+.env*
+!.env.example
+

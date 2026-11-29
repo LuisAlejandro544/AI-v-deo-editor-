@@ -1,0 +1,177 @@
+# Workflow de GitHub Actions para ejecutar OpenCode V2 (v2.4.2) mediante /oc en Issues.
+# Nota sobre OpenCode V2: A partir de la versión 2.2.0 se eliminó la action compuesta antigua
+# (anomalyco/opencode/github) y el método oficial recomendado es instalar el CLI de la rama v2
+# y ejecutar `opencode run --standalone --auto` dentro del runner de Ubuntu.
+
+name: OpenCode Video Editor
+
+on:
+  # Se activa cuando alguien comenta en un Issue (o PR)
+  issue_comment:
+    types: [created]
+  # También permite activarse al abrir o editar un Issue directamente con /oc
+  issues:
+    types: [opened, edited]
+
+jobs:
+  opencode:
+    # Solo se ejecuta si el texto contiene "/oc" o "/opencode" y no proviene de un bot.
+    # Además, por seguridad en repos públicos, restringe la ejecución a dueño/miembros/colaboradores.
+    if: |
+      github.event.sender.type != 'Bot' &&
+      (
+        (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+          (contains(github.event.comment.body, '/oc') || contains(github.event.comment.body, '/opencode')) &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+        ||
+        (github.event_name == 'issues' &&
+          (contains(github.event.issue.body, '/oc') || contains(github.event.issue.body, '/opencode')) &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      id-token: write
+
+    steps:
+      # 1. Descarga el repositorio completo con permisos para guardar cambios si es necesario
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. Prepara Node.js, Python y herramientas multimedia (FFmpeg + ImageMagick) para las skills
+      - name: Configurar Node.js y Python
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Instalar herramientas de video y audio (FFmpeg, ImageMagick, Python)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg imagemagick python3 python3-pip jq
+
+      # 3. Cachea e instala OpenCode V2 (v2.4.2, última versión estable recomendada de la rama v2)
+      - name: Cachear binario de OpenCode v2.4.2
+        id: cache-opencode
+        uses: actions/cache@v4
+        with:
+          path: ~/.opencode/bin
+          key: opencode-${{ runner.os }}-${{ runner.arch }}-v2.4.2
+
+      - name: Instalar OpenCode CLI v2.4.2
+        if: steps.cache-opencode.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.4.2
+
+      - name: Agregar OpenCode al PATH
+        run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
+      # 4. Verifica que exista el secreto OPENCODE_API_KEY antes de llamar al modelo
+      - name: Validar OPENCODE_API_KEY
+        id: check-key
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          if [ -z "$OPENCODE_API_KEY" ]; then
+            echo "missing_key=true" >> "$GITHUB_OUTPUT"
+            echo "::error::Falta configurar el secreto OPENCODE_API_KEY en Settings > Secrets and variables > Actions."
+          else
+            echo "missing_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Avisar en el Issue si falta OPENCODE_API_KEY
+        if: steps.check-key.outputs.missing_key == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body "⚠️ No se encontró el secreto \`OPENCODE_API_KEY\`. Agrégalo en **Settings → Secrets and variables → Actions** para que OpenCode v2 pueda ejecutarse."
+          exit 1
+
+      # 5. Extrae la instrucción después de /oc o /opencode y ejecuta el agente director en OpenCode v2.4.2
+      - name: Ejecutar OpenCode v2 (video-director)
+        id: run-opencode
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          mkdir -p input output video-projects
+
+          # Construir el prompt combinando el contexto del Issue y la orden después de /oc
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            RAW_CMD="$COMMENT_BODY"
+          else
+            RAW_CMD="$ISSUE_BODY"
+          fi
+
+          USER_INSTRUCTION=$(printf '%s' "$RAW_CMD" | sed -E 's/.*\/(oc|opencode)[[:space:]]*//I')
+
+          PROMPT=$(cat <<EOF
+          Solicitud recibida desde GitHub Issue #$ISSUE_NUMBER ("$ISSUE_TITLE"):
+
+          Instrucción del usuario:
+          $USER_INSTRUCTION
+
+          Contexto completo del Issue:
+          $ISSUE_BODY
+
+          Trabaja usando el flujo profesional de AGENTS.md, tus skills instaladas (.agents/skills y .opencode/skills) y tus subagentes (@silence-cutter, @motion-zoom-editor, @web-sfx-media, @thumbnail-creator, @final-mastering-qa). Guarda los archivos finales en output/.
+          EOF
+          )
+
+          # Usa vars.OPENCODE_MODEL si está definido; de lo contrario usa opencode/mimo-v2.6-flash-free por defecto.
+          EFFECTIVE_MODEL="${OPENCODE_MODEL:-opencode/mimo-v2.6-flash-free}"
+
+          # Ejecuta OpenCode en modo no interactivo (--standalone y --auto para CI)
+          set +e
+          opencode run \
+            --standalone \
+            --auto \
+            --archived \
+            --agent video-director \
+            --title "Issue #$ISSUE_NUMBER" \
+            --model "$EFFECTIVE_MODEL" \
+            "$PROMPT" | tee opencode-output.txt
+          EXIT_CODE=${PIPESTATUS[0]}
+          set -e
+
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            exit "$EXIT_CODE"
+          fi
+
+      # 6. Publica el resumen de la respuesta de OpenCode como comentario en el Issue
+      - name: Responder en el Issue
+        if: always() && steps.check-key.outputs.missing_key == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -s opencode-output.txt ]; then
+            RESPONSE=$(tail -c 60000 opencode-output.txt)
+          else
+            RESPONSE="OpenCode finalizó la ejecución sin salida de texto."
+          fi
+          gh issue comment "$ISSUE_NUMBER" --body-file - <<EOF
+          ### Resultado de OpenCode (v2.4.2)
+
+          $RESPONSE
+          EOF
+          rm -f opencode-output.txt
+
+      # 7. Sube videos/miniaturas generadas en output/ como Artifact descargable del workflow
+      - name: Subir archivos generados (videos y miniaturas)
+        if: always() && steps.check-key.outputs.missing_key == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-output-issue-${{ github.event.issue.number }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,0 +1,6 @@
+{
+  "name": "Hello World",
+  "description": "Una aplicación sencilla que muestra Hello World.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

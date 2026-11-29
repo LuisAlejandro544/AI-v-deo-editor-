@@ -1,0 +1,47 @@
+{
+  // Configuración principal de OpenCode V2 (v2.4.2+)
+  // Define el agente director por defecto, permisos de ejecución y carga de instrucciones globales.
+  "$schema": "https://opencode.ai/config.json",
+
+  // Agente principal que coordina el flujo completo de edición de video y delega a los subagentes.
+  "default_agent": "video-director",
+
+  // Modelo por defecto: MiMo-V2.6-Flash Free (gratis y multimodal: texto, imagen, audio y video).
+  // Nota técnica de OpenCode V2: este modelo tiene el razonamiento activado de forma nativa
+  // (reasoning: true), pero su catálogo define reasoning_options: [] (sin variantes #low/#medium/#high).
+  // Por eso se configura sin sufijo #variant para evitar el error VariantUnavailableError.
+  "model": "opencode/mimo-v2.6-flash-free",
+
+  // Archivo de instrucciones base del proyecto que todos los agentes leen al iniciar.
+  "instructions": ["AGENTS.md"],
+
+  // Permisos nativos de OpenCode V2:
+  // Permiten ejecutar FFmpeg/Python/Node, buscar recursos en la web, cargar skills y lanzar subagentes.
+  "permissions": [
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "*.env", "effect": "ask" },
+    { "action": "read", "resource": "*.env.*", "effect": "ask" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "read", "resource": "README.md", "effect": "deny" },
+    { "action": "read", "resource": "ROADMAP.md", "effect": "deny" },
+    { "action": "read", "resource": "STRUCTURE.md", "effect": "deny" },
+    { "action": "read", "resource": "AI_CONTEXT.md", "effect": "deny" },
+    { "action": "read", "resource": "AGENTS_DEV.md", "effect": "deny" },
+    { "action": "read", "resource": "README_AI.md", "effect": "deny" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "README.md", "effect": "deny" },
+    { "action": "edit", "resource": "ROADMAP.md", "effect": "deny" },
+    { "action": "edit", "resource": "STRUCTURE.md", "effect": "deny" },
+    { "action": "edit", "resource": "AI_CONTEXT.md", "effect": "deny" },
+    { "action": "edit", "resource": "AGENTS_DEV.md", "effect": "deny" },
+    { "action": "edit", "resource": "README_AI.md", "effect": "deny" },
+    { "action": "shell", "resource": "*", "effect": "allow" },
+    { "action": "skill", "resource": "*", "effect": "allow" },
+    { "action": "subagent", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "allow" },
+    { "action": "websearch", "resource": "*", "effect": "allow" },
+    { "action": "question", "resource": "*", "effect": "allow" }
+  ]
+}

@@ -1,11 +1,22 @@
-<div align="center">
+# Studio de Edición de Video con OpenCode V2
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+> **Nota:** Este archivo es documentación exclusiva para nuestro entorno de desarrollo. OpenCode tiene bloqueado su acceso mediante `.ignore` y `opencode.jsonc`.
 
-  <h1>Built with AI Studio</h2>
+Repositorio configurado para editar videos de forma automatizada desde GitHub Issues usando **OpenCode V2 (`v2.4.2`)**, un agente director y 5 subagentes especialistas apoyados por 19 *skills* de edición (FFmpeg, Remotion, corte de silencios, motion graphics, diseño sonoro y miniaturas).
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Cómo funciona el flujo
+1. Sube tu video crudo (y opcionalmente imágenes, logos u objetos para miniaturas) a la carpeta `input/`.
+2. Abre un Issue en GitHub (o comenta en uno existente) escribiendo **`/oc`** seguido de tus instrucciones en lenguaje natural (por ejemplo: `/oc quita los silencios, pon zooms suaves en los momentos clave, agrega efectos de sonido de transición, subtítulos dinámicos y haz la miniatura`).
+3. El workflow `.github/workflows/opencode.yml` instala OpenCode `v2.4.2`, FFmpeg, ImageMagick, Python y Node, ejecuta al agente `video-director` con el modelo `opencode/mimo-v2.6-flash-free` y coordina a los subagentes.
+4. Al terminar, OpenCode responde en el mismo Issue y deja el video final y la miniatura descargables como **Artifact** en GitHub Actions (sin ensuciar el historial Git con archivos pesados).
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Requisitos en GitHub
+- En **Settings → Secrets and variables → Actions → Secrets**: agregar `OPENCODE_API_KEY`.
+- *(Opcional)* En **Variables**: agregar `OPENCODE_MODEL` si más adelante deseas sobrescribir `opencode/mimo-v2.6-flash-free` sin modificar código.
 
-</div>
+## Documentación de desarrollo
+- `STRUCTURE.md`: Mapa completo de carpetas y archivos.
+- `ROADMAP.md`: Fases actuales y mejoras planificadas.
+- `AGENTS_DEV.md`: Diseño técnico del director y los 5 subagentes.
+- `AI_CONTEXT.md`: Decisiones arquitectónicas y detalles clave del entorno.
+- `README_AI.md`: Guía rápida de contexto para asistentes de desarrollo.

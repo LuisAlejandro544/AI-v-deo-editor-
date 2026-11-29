@@ -1,0 +1,24 @@
+# Director de Edición de Video con OpenCode V2
+
+Este repositorio está configurado para que **OpenCode V2 (`v2.4.2`)** funcione como un estudio profesional de edición de video guiado por instrucciones en lenguaje natural (desde terminal o desde GitHub Issues con `/oc`).
+
+## Estructura de carpetas de trabajo
+- `input/` → Videos crudos, audios, logos u objetos/imágenes que dejes para editar o usar en miniaturas.
+- `video-projects/<slug>/` → Espacio de trabajo intermedio por proyecto (transcripciones, listas de corte EDL, composiciones de Remotion/HTML, SFX descargados y borradores).
+- `output/` → Videos finales masterizados (`.mp4`) y miniaturas finales (`.png` / `.jpg`).
+- `.opencode/agents/` → Agente director (`video-director`) y los 5 subagentes especialistas.
+- `.opencode/skills/` y `.agents/skills/` → Skills modulares de edición (FFmpeg, Remotion, corte de silencios, diseño sonoro, Openverse SFX, motion graphics, zooms y miniaturas).
+
+## Flujo profesional de edición (Pipeline)
+Cuando recibas una instrucción de edición (por `/oc` o en consola):
+1. **Inspección inicial (`video-director`)**: Ejecuta `ffprobe` o `.agents/skills/ffmpeg-skill/scripts/probe.py` sobre los archivos en `input/` para conocer resolución, fps, duración, pistas de audio y códecs.
+2. **Limpieza de silencios (`@silence-cutter`)**: Elimina silencios muertos y respiración excesiva con `cut-silences` / `ffmpeg-skill/scripts/silence.py`, preservando respiración natural y micro-fades sin clics.
+3. **Animaciones, letras, opacidades y zooms (`@motion-zoom-editor`)**: Aplica zooms cinematográficos suaves (`easeOutCubic` / `spring`), animaciones de aparición, subtítulos dinámicos y textos con opacidad cuidada usando Remotion, `vid-motion-graphics` o FFmpeg.
+4. **Efectos de sonido e imágenes de la web (`@web-sfx-media`)**: Busca e integra SFX libres de derechos (`openverse-sfx`) e imágenes/B-roll sin marcas de agua sincronizados con los cortes, zooms y apariciones de texto.
+5. **Miniaturas (`@thumbnail-creator`)**: Extrae los mejores frames del video o compone objetos/imágenes proporcionados en `input/` con alto contraste, iluminación y tipografía de alto CTR.
+6. **Retoques finales y QA (`@final-mastering-qa`)**: Ajusta color, nitidez, normalización de volumen (`loudnorm` -14 LUFS YouTube / -16 LUFS Reels), verifica sincronía A/V e inspecciona frames renderizados antes de entregar en `output/`.
+
+## Reglas obligatorias
+- **Nunca sobrescribas el video original** en `input/`; trabaja siempre en `video-projects/<slug>/` y exporta el resultado final en `output/`.
+- **Prohibido usar animaciones lineales robóticas** o fades genéricos de 1 propiedad: usa curvas de aceleración (`easeOutCubic`, `spring`) y combina movimiento + opacidad + sonido.
+- **Verifica cada exportación** con `ffprobe` / `verify.py` y captura frames de prueba antes de dar por terminado un trabajo.
