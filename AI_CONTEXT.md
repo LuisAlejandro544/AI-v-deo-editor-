@@ -10,8 +10,10 @@
    - La bandera `--standalone` evita intentar conectarse a un daemon persistente en CI, y `--auto` aprueba automáticamente las herramientas permitidas en `opencode.jsonc`.
 
 2. **Modelos por defecto vía OpenRouter (`OPENROUTER_API_KEY`):**
-   - `openrouter/particle-ai/particle-1:free`: Modelo principal (`video-director`, `silence-cutter`, `web-sfx-media`) y por defecto en `opencode.jsonc`; soporta 1M de contexto, texto + imágenes y *tool calling* optimizado para terminal.
-   - `openrouter/nvidia/nemotron-3.5-super-vl:free`: Modelo asignado a efectos y revisión visual (`motion-zoom-editor`, `thumbnail-creator`, `final-mastering-qa`) y fallback automático en `.github/workflows/opencode.yml`; soporta texto + imágenes + video (262K contexto).
+   - `openrouter/particle-ai/particle-1:free`: Modelo principal (`video-director`, `silence-cutter`) y por defecto en `opencode.jsonc`; soporta 1M de contexto, texto + imágenes y *tool calling* optimizado para terminal.
+   - `openrouter/nvidia/nemotron-3.5-super-vl:free`: Modelo asignado a efectos visuales y miniaturas (`motion-zoom-editor`, `thumbnail-creator`) y fallback por defecto en `.github/workflows/opencode.yml`; soporta texto + imágenes + video (262K contexto).
+   - `openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`: Modelo omnimodal con entrada nativa de audio (`text`, `image`, `video`, `audio`, 262K contexto), asignado a `web-sfx-media`, `final-mastering-qa` y al script `scripts/transcribe-audio.mjs` (con `input_audio` en MP3 mono 16 kHz por chunks).
+   - **Watchdog anti-bucle en CI:** `.github/workflows/opencode.yml` supervisa en tiempo real la salida de `opencode run`; si detecta `free-models-per-day` (límite diario de OpenRouter) o `retrying (attempt >= 3)`, detiene OpenCode de inmediato para que `actions/cache/save@v4` guarde la sesión y `video-projects/` sin quedar cancelado.
 
 3. **Separación estricta entre entorno de desarrollo y runtime de OpenCode:**
    - `AGENTS.md` (sin prefijo) es el archivo que OpenCode descubre y carga automáticamente para ejecutar el pipeline de video.

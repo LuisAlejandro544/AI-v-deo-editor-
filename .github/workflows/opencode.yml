@@ -31,6 +31,7 @@ jobs:
           contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
       )
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: write
       issues: write
@@ -109,7 +110,7 @@ jobs:
           gh issue comment "$ISSUE_NUMBER" --body "⚠️ No se encontró el secreto \`OPENROUTER_API_KEY\`. Agrégalo en **Settings → Secrets and variables → Actions** (con tu API key \`sk-or-v1-...\` de OpenRouter) para que OpenCode v2 pueda ejecutarse."
           exit 1
 
-      # 6. Ejecuta OpenCode v2 con sesión persistente por Issue, reintento ante rate-limit y fallback automático
+      # 6. Ejecuta OpenCode v2 con sesión persistente por Issue, watchdog anti-bucle y fallback inteligente
       - name: Ejecutar OpenCode v2 (video-director) con recuperación por caché
         id: run-opencode
         env:
@@ -117,6 +118,7 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
           OPENCODE_FALLBACK_MODEL: ${{ vars.OPENCODE_FALLBACK_MODEL }}
+          OPENCODE_AUDIO_MODEL: ${{ vars.OPENCODE_AUDIO_MODEL }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
@@ -160,9 +162,14 @@ jobs:
           EOF
           )
 
+          DAILY_QUOTA_HIT="false"
+
           run_oc() {
             local model="$1"
             local msg="$2"
+            local attempt_log
+            attempt_log=$(mktemp /tmp/opencode_attempt.XXXXXX)
+
             opencode run \
               --standalone \
               --auto \
@@ -170,8 +177,70 @@ jobs:
               --agent video-director \
               --title "Issue #$ISSUE_NUMBER" \
               --model "$model" \
-              "$msg" 2>&1 | tee -a opencode-output.txt
-            return ${PIPESTATUS[0]}
+              "$msg" > "$attempt_log" 2>&1 &
+            local oc_pid=$!
+
+            tail -n +1 -f --pid="$oc_pid" "$attempt_log" | tee -a opencode-output.txt &
+            local tail_pid=$!
+
+            local watchdog_reason=""
+            local start_ts
+            start_ts=$(date +%s)
+            local max_secs=900
+
+            while kill -0 "$oc_pid" 2>/dev/null; do
+              if grep -qiE "free-models-per-day|add 10 credits|insufficient_quota|daily limit|monthly limit|payment required|exceeded your current quota" "$attempt_log"; then
+                watchdog_reason="daily_quota"
+                echo "🛑 Cuota diaria de OpenRouter agotada (free-models-per-day / créditos). Deteniendo OpenCode de inmediato para guardar caché..." | tee -a opencode-output.txt
+                pkill -TERM -P "$oc_pid" 2>/dev/null || true
+                kill -TERM "$oc_pid" 2>/dev/null || true
+                sleep 2
+                pkill -KILL -P "$oc_pid" 2>/dev/null || true
+                kill -KILL "$oc_pid" 2>/dev/null || true
+                break
+              fi
+
+              if grep -qiE "retrying \(attempt ([3-9]|[0-9]{2,})\)" "$attempt_log"; then
+                watchdog_reason="retry_loop"
+                echo "🛑 Bucle de reintentos detectado (attempt >= 3). Deteniendo OpenCode para evitar bloqueo del Action..." | tee -a opencode-output.txt
+                pkill -TERM -P "$oc_pid" 2>/dev/null || true
+                kill -TERM "$oc_pid" 2>/dev/null || true
+                sleep 2
+                pkill -KILL -P "$oc_pid" 2>/dev/null || true
+                kill -KILL "$oc_pid" 2>/dev/null || true
+                break
+              fi
+
+              local now_ts
+              now_ts=$(date +%s)
+              if [ $((now_ts - start_ts)) -ge "$max_secs" ]; then
+                watchdog_reason="step_timeout"
+                echo "🛑 Límite de ${max_secs}s por ejecución alcanzado. Deteniendo OpenCode para guardar progreso en caché..." | tee -a opencode-output.txt
+                pkill -TERM -P "$oc_pid" 2>/dev/null || true
+                kill -TERM "$oc_pid" 2>/dev/null || true
+                sleep 2
+                pkill -KILL -P "$oc_pid" 2>/dev/null || true
+                kill -KILL "$oc_pid" 2>/dev/null || true
+                break
+              fi
+
+              sleep 2
+            done
+
+            wait "$oc_pid" 2>/dev/null
+            local oc_exit=$?
+            wait "$tail_pid" 2>/dev/null || true
+            rm -f "$attempt_log"
+
+            if [ "$watchdog_reason" = "daily_quota" ]; then
+              DAILY_QUOTA_HIT="true"
+              return 42
+            elif [ "$watchdog_reason" = "retry_loop" ]; then
+              return 43
+            elif [ "$watchdog_reason" = "step_timeout" ]; then
+              return 124
+            fi
+            return "$oc_exit"
           }
 
           : > opencode-output.txt
@@ -179,33 +248,38 @@ jobs:
           run_oc "$PRIMARY_MODEL" "$PROMPT"
           EXIT_CODE=$?
 
-          # Si falló, revisa si es un error transitorio de rate limit (429) para esperar y reintentar 1 vez
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            if grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" opencode-output.txt && \
-               ! grep -qiE "daily limit|monthly|insufficient_quota|billing|payment" opencode-output.txt; then
-              echo "⏳ Rate limit temporal detectado. Esperando 45s para reanudar sesión $SESSION_ID..." | tee -a opencode-output.txt
-              sleep 45
+          # Si el error fue límite temporal por minuto (no cuota diaria), espera 30s y reintenta 1 vez
+          if [ "$EXIT_CODE" -ne 0 ] && [ "$DAILY_QUOTA_HIT" != "true" ]; then
+            if grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" opencode-output.txt; then
+              echo "⏳ Rate limit temporal detectado. Esperando 30s para reanudar sesión $SESSION_ID..." | tee -a opencode-output.txt
+              sleep 30
               run_oc "$PRIMARY_MODEL" "La ejecución anterior se interrumpió por límite temporal. Revisa video-projects/ y checkpoint.json y continúa exactamente donde te quedaste sin repetir pasos ya listos."
               EXIT_CODE=$?
             fi
           fi
 
-          # Si sigue fallando, reanuda con el modelo de respaldo (por defecto nvidia/nemotron-3.5-super-vl:free)
+          # Solo intenta el modelo de respaldo si:
+          # - No es cuota diaria global de :free en la misma clave, O el respaldo NO termina en :free
           if [ "$EXIT_CODE" -ne 0 ] && [ -n "$FALLBACK_MODEL" ] && [ "$FALLBACK_MODEL" != "$PRIMARY_MODEL" ]; then
-            echo "🔄 Intentando continuar sesión $SESSION_ID con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
-            run_oc "$FALLBACK_MODEL" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto."
-            EXIT_CODE=$?
+            if [ "$DAILY_QUOTA_HIT" = "true" ] && [[ "$FALLBACK_MODEL" == *":free" ]]; then
+              echo "⏭️ Omitiendo fallback ($FALLBACK_MODEL) porque free-models-per-day aplica a todos los modelos :free de la misma cuenta OpenRouter." | tee -a opencode-output.txt
+            else
+              echo "🔄 Intentando continuar sesión $SESSION_ID con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
+              run_oc "$FALLBACK_MODEL" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto."
+              EXIT_CODE=$?
+            fi
           fi
           set -e
 
           # Clasifica si el fallo final fue por cuota / rate-limit para informar claramente en el Issue
           QUOTA_HIT="false"
-          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "quota|rate.?limit|429|limit exceeded|insufficient_quota|credit|billing|resource_exhausted" opencode-output.txt; then
+          if [ "$EXIT_CODE" -ne 0 ] && { [ "$DAILY_QUOTA_HIT" = "true" ] || grep -qiE "free-models-per-day|add 10 credits|quota|rate.?limit|429|limit exceeded|insufficient_quota|credit|billing|resource_exhausted" opencode-output.txt; }; then
             QUOTA_HIT="true"
           fi
 
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
           echo "quota_hit=$QUOTA_HIT" >> "$GITHUB_OUTPUT"
+          echo "daily_quota=$DAILY_QUOTA_HIT" >> "$GITHUB_OUTPUT"
           echo "session_id=$SESSION_ID" >> "$GITHUB_OUTPUT"
 
       # 7. GUARDA SIEMPRE la caché (incluso si OpenCode falló por cuota) para poder reanudar después
@@ -238,6 +312,7 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           EXIT_CODE: ${{ steps.run-opencode.outputs.exit_code }}
           QUOTA_HIT: ${{ steps.run-opencode.outputs.quota_hit }}
+          DAILY_QUOTA: ${{ steps.run-opencode.outputs.daily_quota }}
           SESSION_ID: ${{ steps.run-opencode.outputs.session_id }}
         run: |
           if [ -s opencode-output.txt ]; then
@@ -249,6 +324,9 @@ jobs:
           if [ "$EXIT_CODE" = "0" ]; then
             HEADER="### ✅ Resultado de OpenCode (v2.4.2)"
             FOOTER=""
+          elif [ "$DAILY_QUOTA" = "true" ]; then
+            HEADER="### ⏸️ Ejecución detenida automáticamente: límite diario de modelos gratuitos en OpenRouter"
+            FOOTER=$'\n\n---\n🛑 El watchdog detuvo OpenCode de inmediato al detectar `free-models-per-day` (para evitar reintentos en bucle y asegurar el guardado).\n💾 **Tu progreso fue guardado en caché** (`'"$SESSION_ID"'`, `video-projects/` y `output/`).\n\nPara continuar exactamente donde se quedó cuando se renueve tu cuota diaria (o tras añadir créditos/cambiar modelo):\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
           elif [ "$QUOTA_HIT" = "true" ]; then
             HEADER="### ⏸️ Ejecución pausada por cuota o límite del modelo"
             FOOTER=$'\n\n---\n💾 **Tu progreso fue guardado en caché** (`'"$SESSION_ID"'`, `video-projects/` y `output/`).\n\nPara continuar exactamente donde se quedó cuando se restablezca tu cuota:\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'

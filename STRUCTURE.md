@@ -34,6 +34,10 @@
 ├── .ignore                           # Oculta los docs de desarrollo a OpenCode (ripgrep/glob)
 ├── .gitignore                        # Excluye ~60 MB de extras de skills, temporales y outputs
 ├── .env.example                      # Plantilla de variables (incluye OPENROUTER_API_KEY)
+├── scripts/                          # Scripts auxiliares del pipeline (transcripción con Nemotron Omni)
+│   ├── transcribe-audio.mjs          # Extrae MP3 16kHz mono y transcribe con timestamps por palabra
+│   ├── lib/audio-transcript.mjs      # Lógica pura de chunking, parseo JSON, SRT y errores OpenRouter
+│   └── transcribe-audio.test.mjs     # Pruebas unitarias (node --test)
 ├── src/                              # Aplicación web mínima base del entorno (Hello World)
 └── [Docs solo para desarrollo]       # README.md, ROADMAP.md, STRUCTURE.md, AI_CONTEXT.md,
                                       # AGENTS_DEV.md, README_AI.md (bloqueados para OpenCode)
