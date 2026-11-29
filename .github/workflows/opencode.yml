@@ -1,9 +1,11 @@
 # Workflow de GitHub Actions para ejecutar OpenCode V2 (v2.4.2) mediante /oc en Issues.
 # Incluye sistema de resiliencia ante fallos por cuota/límite de tasa:
-# - Restaura y guarda siempre (if: always) la base de datos de sesión de OpenCode y los
-#   archivos intermedios de edición (video-projects/ y output/) en la caché de GitHub Actions.
+# - Nota: GitHub bloquea la escritura en GitHub Cache (`actions/cache`) en eventos `issue_comment`
+#   e `issues` ("cache write denied: token has no writable scopes"), por lo que el estado
+#   intermedio (`video-projects/`, `output/` y la sesión de OpenCode) se guarda y restaura
+#   siempre (`if: always()`) usando Artifacts de GitHub Actions (`upload-artifact` / `download-artifact`).
 # - Si el modelo se queda sin cuota, al re-ejecutar el job ("Re-run") o comentar `/oc continúa`,
-#   retoma la misma sesión y los pasos ya renderizados sin empezar desde cero.
+#   descarga el último Artifact del Issue y retoma la misma sesión sin empezar desde cero.
 
 name: OpenCode Video Editor
 
@@ -33,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
+      actions: read
       contents: write
       issues: write
       id-token: write
@@ -55,38 +58,71 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y ffmpeg imagemagick python3 python3-pip jq
 
-      # 3. Cachea e instala OpenCode V2 (v2.4.2)
-      - name: Cachear binario de OpenCode v2.4.2
-        id: cache-opencode-bin
-        uses: actions/cache@v4
-        with:
-          path: ~/.opencode/bin
-          key: opencode-bin-${{ runner.os }}-${{ runner.arch }}-v2.4.2
-
+      # 3. Instala OpenCode V2 (v2.4.2) y lo agrega al PATH
       - name: Instalar OpenCode CLI v2.4.2
-        if: steps.cache-opencode-bin.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.4.2
+          if ! command -v opencode >/dev/null 2>&1; then
+            curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.4.2
+          fi
 
       - name: Agregar OpenCode al PATH
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
-      # 4. Prepara directorios y restaura caché de trabajo + sesión de OpenCode de este Issue
+      # 4. Prepara directorios y restaura estado previo del Issue desde Artifact (si existe)
       - name: Preparar directorios de trabajo
         run: mkdir -p input output video-projects ~/.local/share/opencode ~/.local/state/opencode
 
-      - name: Restaurar caché de progreso y sesión del Issue
-        id: restore-work
-        uses: actions/cache/restore@v4
+      - name: Buscar estado previo guardado del Issue
+        id: find-prev-state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          PREFIX="opencode-state-issue-${ISSUE_NUMBER}-"
+          MATCH=$(gh api "repos/${REPO}/actions/artifacts?per_page=100" --jq "
+            [.artifacts[] | select(.expired == false and (.name | startswith(\"${PREFIX}\")))]
+            | sort_by(.created_at) | reverse | .[0] // empty
+          " || true)
+          if [ -n "$MATCH" ]; then
+            ART_NAME=$(printf '%s' "$MATCH" | jq -r '.name')
+            RUN_ID=$(printf '%s' "$MATCH" | jq -r '.workflow_run.id')
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=$ART_NAME" >> "$GITHUB_OUTPUT"
+            echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+            echo "📦 Estado previo encontrado: $ART_NAME (run $RUN_ID)"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "ℹ️ No hay estado previo guardado para el Issue #$ISSUE_NUMBER."
+          fi
+
+      - name: Descargar estado previo del Issue desde Artifact
+        id: download-prev-state
+        if: steps.find-prev-state.outputs.found == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
         with:
-          path: |
-            video-projects
-            output
-            ~/.local/share/opencode
-            ~/.local/state/opencode
-          key: opencode-work-issue-${{ github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            opencode-work-issue-${{ github.event.issue.number }}-
+          name: ${{ steps.find-prev-state.outputs.artifact_name }}
+          run-id: ${{ steps.find-prev-state.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: /tmp/opencode-restore
+
+      - name: Restaurar archivos y sesión desde Artifact
+        id: extract-prev-state
+        if: steps.find-prev-state.outputs.found == 'true' && steps.download-prev-state.outcome == 'success'
+        run: |
+          RESTORED="false"
+          if [ -f /tmp/opencode-restore/workspace-state.tar.gz ]; then
+            tar -xzf /tmp/opencode-restore/workspace-state.tar.gz -C "$GITHUB_WORKSPACE"
+            RESTORED="true"
+          fi
+          if [ -f /tmp/opencode-restore/home-state.tar.gz ]; then
+            tar -xzf /tmp/opencode-restore/home-state.tar.gz -C "$HOME"
+            RESTORED="true"
+          fi
+          rm -rf /tmp/opencode-restore
+          echo "restored=$RESTORED" >> "$GITHUB_OUTPUT"
+          echo "✅ Estado previo restaurado: $RESTORED"
 
       # 5. Verifica que exista el secreto OPENROUTER_API_KEY
       - name: Validar OPENROUTER_API_KEY
@@ -111,7 +147,7 @@ jobs:
           exit 1
 
       # 6. Ejecuta OpenCode v2 con sesión persistente por Issue, watchdog anti-bucle y fallback inteligente
-      - name: Ejecutar OpenCode v2 (video-director) con recuperación por caché
+      - name: Ejecutar OpenCode v2 (video-director) con recuperación por Artifact
         id: run-opencode
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -125,8 +161,7 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body }}
           EVENT_NAME: ${{ github.event_name }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-          CACHE_HIT: ${{ steps.restore-work.outputs.cache-hit }}
-          RESTORE_KEY: ${{ steps.restore-work.outputs.cache-matched-key }}
+          RESTORED_STATE: ${{ steps.extract-prev-state.outputs.restored }}
         run: |
           # ID de sesión determinista para este Issue (debe iniciar con "ses" en OpenCode v2)
           SESSION_ID="ses_issue_${ISSUE_NUMBER}"
@@ -141,10 +176,10 @@ jobs:
 
           USER_INSTRUCTION=$(printf '%s' "$RAW_CMD" | sed -E 's/.*\/(oc|opencode)[[:space:]]*//I')
 
-          # Detecta si existe progreso previo en caché (por Re-run o por un comentario previo en el mismo Issue)
+          # Detecta si existe progreso previo restaurado desde Artifact
           RESUME_NOTE=""
-          if [ -n "$RESTORE_KEY" ] || [ "$RUN_ATTEMPT" -gt 1 ] || [ -n "$(find video-projects -mindepth 1 -maxdepth 2 2>/dev/null)" ]; then
-            RESUME_NOTE="AVISO DE RECUPERACIÓN DESDE CACHÉ: Se restauraron archivos previos en video-projects/ y output/ junto con la sesión $SESSION_ID. Antes de procesar nada, revisa checkpoint.json y los archivos existentes con ffprobe; NO repitas fases ya completadas y continúa únicamente con los pasos faltantes."
+          if [ "$RESTORED_STATE" = "true" ] || [ "$RUN_ATTEMPT" -gt 1 ] || [ -n "$(find video-projects -mindepth 1 -maxdepth 2 2>/dev/null)" ]; then
+            RESUME_NOTE="AVISO DE RECUPERACIÓN: Se restauraron archivos previos en video-projects/ y output/ junto con la sesión $SESSION_ID desde el Artifact anterior. Antes de procesar nada, revisa checkpoint.json y los archivos existentes con ffprobe; NO repitas fases ya completadas y continúa únicamente con los pasos faltantes."
           fi
 
           PROMPT=$(cat <<EOF
@@ -282,17 +317,42 @@ jobs:
           echo "daily_quota=$DAILY_QUOTA_HIT" >> "$GITHUB_OUTPUT"
           echo "session_id=$SESSION_ID" >> "$GITHUB_OUTPUT"
 
-      # 7. GUARDA SIEMPRE la caché (incluso si OpenCode falló por cuota) para poder reanudar después
-      - name: Guardar caché de progreso y sesión (incluso si falla)
+      # 7. GUARDA SIEMPRE el progreso y sesión como Artifact (GitHub bloquea caché en issue_comment)
+      - name: Empaquetar progreso y sesión del Issue (incluso si falla)
+        id: pack-state
         if: always() && steps.check-key.outputs.missing_key == 'false'
-        uses: actions/cache/save@v4
+        run: |
+          mkdir -p /tmp/opencode-save
+          HAS_STATE="false"
+
+          WS_ITEMS=()
+          [ -d video-projects ] && [ -n "$(ls -A video-projects 2>/dev/null)" ] && WS_ITEMS+=("video-projects")
+          [ -d output ] && [ -n "$(ls -A output 2>/dev/null)" ] && WS_ITEMS+=("output")
+          if [ "${#WS_ITEMS[@]}" -gt 0 ]; then
+            tar -czf /tmp/opencode-save/workspace-state.tar.gz -C "$GITHUB_WORKSPACE" "${WS_ITEMS[@]}"
+            HAS_STATE="true"
+          fi
+
+          HOME_ITEMS=()
+          [ -d "$HOME/.local/share/opencode" ] && [ -n "$(ls -A "$HOME/.local/share/opencode" 2>/dev/null)" ] && HOME_ITEMS+=(".local/share/opencode")
+          [ -d "$HOME/.local/state/opencode" ] && [ -n "$(ls -A "$HOME/.local/state/opencode" 2>/dev/null)" ] && HOME_ITEMS+=(".local/state/opencode")
+          if [ "${#HOME_ITEMS[@]}" -gt 0 ]; then
+            tar -czf /tmp/opencode-save/home-state.tar.gz -C "$HOME" "${HOME_ITEMS[@]}"
+            HAS_STATE="true"
+          fi
+
+          echo "has_state=$HAS_STATE" >> "$GITHUB_OUTPUT"
+          ls -lh /tmp/opencode-save || true
+
+      - name: Guardar progreso y sesión en Artifact (incluso si falla)
+        id: upload-state
+        if: always() && steps.check-key.outputs.missing_key == 'false' && steps.pack-state.outputs.has_state == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          path: |
-            video-projects
-            output
-            ~/.local/share/opencode
-            ~/.local/state/opencode
-          key: opencode-work-issue-${{ github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: opencode-state-issue-${{ github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/opencode-save/
+          retention-days: 14
+          if-no-files-found: ignore
 
       # 8. Sube cualquier archivo en output/ como Artifact (si alcanzó a generar algo)
       - name: Subir archivos generados en output/
@@ -314,6 +374,8 @@ jobs:
           QUOTA_HIT: ${{ steps.run-opencode.outputs.quota_hit }}
           DAILY_QUOTA: ${{ steps.run-opencode.outputs.daily_quota }}
           SESSION_ID: ${{ steps.run-opencode.outputs.session_id }}
+          STATE_SAVED: ${{ steps.pack-state.outputs.has_state }}
+          UPLOAD_OUTCOME: ${{ steps.upload-state.outcome }}
         run: |
           if [ -s opencode-output.txt ]; then
             RESPONSE=$(tail -c 55000 opencode-output.txt)
@@ -321,18 +383,24 @@ jobs:
             RESPONSE="No se generó salida de texto."
           fi
 
+          if [ "$STATE_SAVED" = "true" ] && [ "$UPLOAD_OUTCOME" = "success" ]; then
+            SAVE_NOTE="💾 **Tu progreso y sesión fueron guardados en Artifact** (\`opencode-state-issue-${ISSUE_NUMBER}-${{ github.run_id }}-${{ github.run_attempt }}\`: \`$SESSION_ID\`, \`video-projects/\` y \`output/\`)."
+          else
+            SAVE_NOTE="⚠️ No hubo archivos nuevos de estado para guardar o falló la subida del Artifact."
+          fi
+
           if [ "$EXIT_CODE" = "0" ]; then
             HEADER="### ✅ Resultado de OpenCode (v2.4.2)"
             FOOTER=""
           elif [ "$DAILY_QUOTA" = "true" ]; then
             HEADER="### ⏸️ Ejecución detenida automáticamente: límite diario de modelos gratuitos en OpenRouter"
-            FOOTER=$'\n\n---\n🛑 El watchdog detuvo OpenCode de inmediato al detectar `free-models-per-day` (para evitar reintentos en bucle y asegurar el guardado).\n💾 **Tu progreso fue guardado en caché** (`'"$SESSION_ID"'`, `video-projects/` y `output/`).\n\nPara continuar exactamente donde se quedó cuando se renueve tu cuota diaria (o tras añadir créditos/cambiar modelo):\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
+            FOOTER=$'\n\n---\n🛑 El watchdog detuvo OpenCode de inmediato al detectar `free-models-per-day` (para evitar reintentos en bucle).\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó cuando se renueve tu cuota diaria (o tras añadir créditos/cambiar modelo):\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
           elif [ "$QUOTA_HIT" = "true" ]; then
             HEADER="### ⏸️ Ejecución pausada por cuota o límite del modelo"
-            FOOTER=$'\n\n---\n💾 **Tu progreso fue guardado en caché** (`'"$SESSION_ID"'`, `video-projects/` y `output/`).\n\nPara continuar exactamente donde se quedó cuando se restablezca tu cuota:\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
+            FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó cuando se restablezca tu cuota:\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
           else
             HEADER="### ⚠️ OpenCode terminó con errores (código $EXIT_CODE)"
-            FOOTER=$'\n\n---\n💾 **El estado actual y sesión (`'"$SESSION_ID"'`) quedaron guardados en caché.** Puedes reintentar con **Re-run failed jobs** o comentando `/oc continúa`.'
+            FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPuedes reintentar con **Re-run failed jobs** o comentando `/oc continúa`.'
           fi
 
           gh issue comment "$ISSUE_NUMBER" --body-file - <<EOF
@@ -347,5 +415,5 @@ jobs:
         if: steps.check-key.outputs.missing_key == 'false' && steps.run-opencode.outputs.exit_code != '0'
         run: |
           CODE="${{ steps.run-opencode.outputs.exit_code }}"
-          echo "OpenCode finalizó con código ${CODE:-1}. Progreso guardado en caché."
+          echo "OpenCode finalizó con código ${CODE:-1}."
           exit "${CODE:-1}"
