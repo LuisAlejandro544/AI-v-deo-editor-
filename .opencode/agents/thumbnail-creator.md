@@ -1,7 +1,7 @@
 ---
 description: Subagente especialista en crear miniaturas profesionales de alto CTR a partir de frames del video o componiendo objetos e imágenes proporcionadas.
 mode: subagent
-model: nvidia/moonshotai/kimi-k3.1-pro
+model: nvidia/minimaxai/minimax-m3.1-flash
 permissions:
   - action: webfetch
     resource: "*"

@@ -8,11 +8,11 @@ El sistema sigue el patrón **Director + 5 Subagentes Especializados** usando fo
 
 | Agente | Modo | Rol en el pipeline | Skills principales |
 | :--- | :--- | :--- | :--- |
-| `video-director` | `primary` | Inspecciona `input/`, planifica la edición y delega en orden a los 5 subagentes (`kimi-k3.1-pro` medio). | `edit-video`, `short-form-edit`, `video-storytelling` |
+| `video-director` | `primary` | Inspecciona `input/`, planifica la edición y delega en orden a los 5 subagentes (`minimax-m3.1-flash` medio). | `edit-video`, `short-form-edit`, `video-storytelling` |
 | `silence-cutter` | `subagent` | Transcribe voz con `scripts/transcribe-audio.mjs` (`curl` + Nemotron Omni) o `silence.py` y corta silencios sin clics. | `cut-silences`, `cut-mistakes`, `ffmpeg-skill` |
-| `motion-zoom-editor` | `subagent` | Aplica zooms no lineales (`easeOutCubic`/`spring`), letras animadas, opacidades y gráficos (`kimi-k3.1-pro` medio). | `pro-zoom-and-motion`, `remotion-*`, `vid-motion-graphics`, `short-form-edit`, `ffmpeg-skill` |
+| `motion-zoom-editor` | `subagent` | Aplica zooms no lineales (`easeOutCubic`/`spring`), letras animadas, opacidades y gráficos (`minimax-m3.1-flash` medio). | `pro-zoom-and-motion`, `remotion-*`, `vid-motion-graphics`, `short-form-edit`, `ffmpeg-skill` |
 | `web-sfx-media` | `subagent` | Escucha el audio (`nemotron-3-nano-omni`), busca SFX e imágenes libres sin marcas de agua y mezcla con *ducking*. | `openverse-sfx`, `sound-design-foley`, `web-images-and-thumbnails`, `ffmpeg-skill` |
-| `thumbnail-creator` | `subagent` | Extrae mejores frames del video o compone objetos de `input/` en miniaturas de alto CTR (`kimi-k3.1-pro` medio). | `web-images-and-thumbnails`, `remotion-render`, `ffmpeg-skill` |
+| `thumbnail-creator` | `subagent` | Extrae mejores frames del video o compone objetos de `input/` en miniaturas de alto CTR (`minimax-m3.1-flash` medio). | `web-images-and-thumbnails`, `remotion-render`, `ffmpeg-skill` |
 | `final-mastering-qa` | `subagent` | Revisión audiovisual (`nemotron-3-nano-omni`), color, `loudnorm` (-14/-16 LUFS), fades y hoja de contacto. | `audio-mixing-mastering`, `ffmpeg-skill`, `video-storytelling`, `remotion-render` |
 
 ## Reglas de diseño para modificar agentes

@@ -6,8 +6,8 @@
   // Agente principal que coordina el flujo completo de edición de video y delega a los subagentes.
   "default_agent": "video-director",
 
-  // Modelo por defecto: Kimi K3.1 Pro vía NVIDIA NIM (1M contexto, texto + imagen + video, tool calling).
-  "model": "nvidia/moonshotai/kimi-k3.1-pro",
+  // Modelo por defecto: MiniMax M3.1 Flash vía NVIDIA NIM (1M contexto, texto + imagen + video, tool calling, alta velocidad).
+  "model": "nvidia/minimaxai/minimax-m3.1-flash",
 
   // Proveedor NVIDIA NIM conectado mediante NVIDIA_API_KEY (sin límite de tiempo / timeout: false).
   "provider": {
@@ -22,8 +22,8 @@
         "chunkTimeout": false
       },
       "models": {
-        "moonshotai/kimi-k3.1-pro": {
-          "name": "Kimi K3.1 Pro",
+        "minimaxai/minimax-m3.1-flash": {
+          "name": "MiniMax M3.1 Flash",
           "reasoning": true,
           "tool_call": true,
           "temperature": true,
@@ -39,9 +39,11 @@
             "context": 1048576,
             "output": 16384
           },
-          // Razonamiento medio para edición de video fluida sin sacrificar precisión en herramientas.
+          // Razonamiento medio y parámetros recomendados de NVIDIA NIM (temperature 1, top_p 0.95, seed 0).
           "options": {
             "reasoning_effort": "medium",
+            "temperature": 1,
+            "top_p": 0.95,
             "seed": 0
           },
           "variants": {

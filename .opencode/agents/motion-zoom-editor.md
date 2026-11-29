@@ -1,7 +1,7 @@
 ---
 description: Subagente especialista en animaciones profesionales, zooms cinematográficos (punch-in, Ken Burns, focus pan), letras/subtítulos cinéticos y opacidades.
 mode: subagent
-model: nvidia/moonshotai/kimi-k3.1-pro
+model: nvidia/minimaxai/minimax-m3.1-flash
 permissions:
   - action: skill
     resource: "pro-zoom-and-motion"

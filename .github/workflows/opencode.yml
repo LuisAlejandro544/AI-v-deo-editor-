@@ -163,7 +163,7 @@ jobs:
         run: |
           # ID de sesión determinista para este Issue (debe iniciar con "ses" en OpenCode v2)
           SESSION_ID="ses_issue_${ISSUE_NUMBER}"
-          PRIMARY_MODEL="${OPENCODE_MODEL:-nvidia/moonshotai/kimi-k3.1-pro}"
+          PRIMARY_MODEL="${OPENCODE_MODEL:-nvidia/minimaxai/minimax-m3.1-flash}"
           FALLBACK_MODEL="${OPENCODE_FALLBACK_MODEL:-nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning}"
 
           if [ "$EVENT_NAME" = "issue_comment" ]; then

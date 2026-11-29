@@ -1,7 +1,7 @@
 ---
 description: Subagente especialista en eliminar silencios, pausas muertas y aire innecesario manteniendo cortes naturales y audio sin clics.
 mode: subagent
-model: nvidia/moonshotai/kimi-k3.1-pro
+model: nvidia/minimaxai/minimax-m3.1-flash
 permissions:
   - action: skill
     resource: "cut-silences"
