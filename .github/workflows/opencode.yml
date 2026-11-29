@@ -1,12 +1,14 @@
 # Workflow de GitHub Actions para ejecutar OpenCode V2 (v2.4.2) mediante /oc en Issues.
-# Nota sobre OpenCode V2: A partir de la versión 2.2.0 se eliminó la action compuesta antigua
-# (anomalyco/opencode/github) y el método oficial recomendado es instalar el CLI de la rama v2
-# y ejecutar `opencode run --standalone --auto` dentro del runner de Ubuntu.
+# Incluye sistema de resiliencia ante fallos por cuota/límite de tasa:
+# - Restaura y guarda siempre (if: always) la base de datos de sesión de OpenCode y los
+#   archivos intermedios de edición (video-projects/ y output/) en la caché de GitHub Actions.
+# - Si el modelo se queda sin cuota, al re-ejecutar el job ("Re-run") o comentar `/oc continúa`,
+#   retoma la misma sesión y los pasos ya renderizados sin empezar desde cero.
 
 name: OpenCode Video Editor
 
 on:
-  # Se activa cuando alguien comenta en un Issue (o PR)
+  # Se activa cuando alguien comenta en un Issue
   issue_comment:
     types: [created]
   # También permite activarse al abrir o editar un Issue directamente con /oc
@@ -16,7 +18,7 @@ on:
 jobs:
   opencode:
     # Solo se ejecuta si el texto contiene "/oc" o "/opencode" y no proviene de un bot.
-    # Además, por seguridad en repos públicos, restringe la ejecución a dueño/miembros/colaboradores.
+    # Restringe la ejecución a dueño/miembros/colaboradores del repositorio por seguridad.
     if: |
       github.event.sender.type != 'Bot' &&
       (
@@ -35,14 +37,14 @@ jobs:
       id-token: write
 
     steps:
-      # 1. Descarga el repositorio completo con permisos para guardar cambios si es necesario
+      # 1. Descarga el repositorio
       - name: Checkout del repositorio
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # 2. Prepara Node.js, Python y herramientas multimedia (FFmpeg + ImageMagick) para las skills
-      - name: Configurar Node.js y Python
+      # 2. Configura Node.js y herramientas multimedia (FFmpeg, ImageMagick, Python)
+      - name: Configurar Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -52,23 +54,40 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y ffmpeg imagemagick python3 python3-pip jq
 
-      # 3. Cachea e instala OpenCode V2 (v2.4.2, última versión estable recomendada de la rama v2)
+      # 3. Cachea e instala OpenCode V2 (v2.4.2)
       - name: Cachear binario de OpenCode v2.4.2
-        id: cache-opencode
+        id: cache-opencode-bin
         uses: actions/cache@v4
         with:
           path: ~/.opencode/bin
-          key: opencode-${{ runner.os }}-${{ runner.arch }}-v2.4.2
+          key: opencode-bin-${{ runner.os }}-${{ runner.arch }}-v2.4.2
 
       - name: Instalar OpenCode CLI v2.4.2
-        if: steps.cache-opencode.outputs.cache-hit != 'true'
+        if: steps.cache-opencode-bin.outputs.cache-hit != 'true'
         run: |
           curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.4.2
 
       - name: Agregar OpenCode al PATH
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
-      # 4. Verifica que exista el secreto OPENCODE_API_KEY antes de llamar al modelo
+      # 4. Prepara directorios y restaura caché de trabajo + sesión de OpenCode de este Issue
+      - name: Preparar directorios de trabajo
+        run: mkdir -p input output video-projects ~/.local/share/opencode ~/.local/state/opencode
+
+      - name: Restaurar caché de progreso y sesión del Issue
+        id: restore-work
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            video-projects
+            output
+            ~/.local/share/opencode
+            ~/.local/state/opencode
+          key: opencode-work-issue-${{ github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            opencode-work-issue-${{ github.event.issue.number }}-
+
+      # 5. Verifica que exista el secreto OPENCODE_API_KEY
       - name: Validar OPENCODE_API_KEY
         id: check-key
         env:
@@ -90,21 +109,26 @@ jobs:
           gh issue comment "$ISSUE_NUMBER" --body "⚠️ No se encontró el secreto \`OPENCODE_API_KEY\`. Agrégalo en **Settings → Secrets and variables → Actions** para que OpenCode v2 pueda ejecutarse."
           exit 1
 
-      # 5. Extrae la instrucción después de /oc o /opencode y ejecuta el agente director en OpenCode v2.4.2
-      - name: Ejecutar OpenCode v2 (video-director)
+      # 6. Ejecuta OpenCode v2 con sesión persistente por Issue, reintento ante rate-limit y fallback opcional
+      - name: Ejecutar OpenCode v2 (video-director) con recuperación por caché
         id: run-opencode
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
+          OPENCODE_FALLBACK_MODEL: ${{ vars.OPENCODE_FALLBACK_MODEL }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           EVENT_NAME: ${{ github.event_name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          CACHE_HIT: ${{ steps.restore-work.outputs.cache-hit }}
+          RESTORE_KEY: ${{ steps.restore-work.outputs.cache-matched-key }}
         run: |
-          mkdir -p input output video-projects
+          # ID de sesión determinista para este Issue (debe iniciar con "ses" en OpenCode v2)
+          SESSION_ID="ses_issue_${ISSUE_NUMBER}"
+          PRIMARY_MODEL="${OPENCODE_MODEL:-opencode/mimo-v2.6-flash-free}"
 
-          # Construir el prompt combinando el contexto del Issue y la orden después de /oc
           if [ "$EVENT_NAME" = "issue_comment" ]; then
             RAW_CMD="$COMMENT_BODY"
           else
@@ -113,61 +137,89 @@ jobs:
 
           USER_INSTRUCTION=$(printf '%s' "$RAW_CMD" | sed -E 's/.*\/(oc|opencode)[[:space:]]*//I')
 
+          # Detecta si existe progreso previo en caché (por Re-run o por un comentario previo en el mismo Issue)
+          RESUME_NOTE=""
+          if [ -n "$RESTORE_KEY" ] || [ "$RUN_ATTEMPT" -gt 1 ] || [ -n "$(find video-projects -mindepth 1 -maxdepth 2 2>/dev/null)" ]; then
+            RESUME_NOTE="AVISO DE RECUPERACIÓN DESDE CACHÉ: Se restauraron archivos previos en video-projects/ y output/ junto con la sesión $SESSION_ID. Antes de procesar nada, revisa checkpoint.json y los archivos existentes con ffprobe; NO repitas fases ya completadas y continúa únicamente con los pasos faltantes."
+          fi
+
           PROMPT=$(cat <<EOF
           Solicitud recibida desde GitHub Issue #$ISSUE_NUMBER ("$ISSUE_TITLE"):
 
-          Instrucción del usuario:
+          Instrucción actual:
           $USER_INSTRUCTION
 
-          Contexto completo del Issue:
+          Contexto del Issue:
           $ISSUE_BODY
 
-          Trabaja usando el flujo profesional de AGENTS.md, tus skills instaladas (.agents/skills y .opencode/skills) y tus subagentes (@silence-cutter, @motion-zoom-editor, @web-sfx-media, @thumbnail-creator, @final-mastering-qa). Guarda los archivos finales en output/.
+          $RESUME_NOTE
+
+          Trabaja siguiendo AGENTS.md, tus skills instaladas (.agents/skills y .opencode/skills) y tus subagentes (@silence-cutter, @motion-zoom-editor, @web-sfx-media, @thumbnail-creator, @final-mastering-qa). Guarda cada avance en video-projects/<slug>/checkpoint.json y los entregables finales en output/.
           EOF
           )
 
-          # Usa vars.OPENCODE_MODEL si está definido; de lo contrario usa opencode/mimo-v2.6-flash-free por defecto.
-          EFFECTIVE_MODEL="${OPENCODE_MODEL:-opencode/mimo-v2.6-flash-free}"
+          run_oc() {
+            local model="$1"
+            local msg="$2"
+            opencode run \
+              --standalone \
+              --auto \
+              --session "$SESSION_ID" \
+              --agent video-director \
+              --title "Issue #$ISSUE_NUMBER" \
+              --model "$model" \
+              "$msg" 2>&1 | tee -a opencode-output.txt
+            return ${PIPESTATUS[0]}
+          }
 
-          # Ejecuta OpenCode en modo no interactivo (--standalone y --auto para CI)
+          : > opencode-output.txt
           set +e
-          opencode run \
-            --standalone \
-            --auto \
-            --archived \
-            --agent video-director \
-            --title "Issue #$ISSUE_NUMBER" \
-            --model "$EFFECTIVE_MODEL" \
-            "$PROMPT" | tee opencode-output.txt
-          EXIT_CODE=${PIPESTATUS[0]}
+          run_oc "$PRIMARY_MODEL" "$PROMPT"
+          EXIT_CODE=$?
+
+          # Si falló, revisa si es un error transitorio de rate limit (429) para esperar y reintentar 1 vez
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            if grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" opencode-output.txt && \
+               ! grep -qiE "daily limit|monthly|insufficient_quota|billing|payment" opencode-output.txt; then
+              echo "⏳ Rate limit temporal detectado. Esperando 45s para reanudar sesión $SESSION_ID..." | tee -a opencode-output.txt
+              sleep 45
+              run_oc "$PRIMARY_MODEL" "La ejecución anterior se interrumpió por límite temporal. Revisa video-projects/ y checkpoint.json y continúa exactamente donde te quedaste sin repetir pasos ya listos."
+              EXIT_CODE=$?
+            fi
+          fi
+
+          # Si sigue fallando por cuota y el usuario definió OPENCODE_FALLBACK_MODEL, reanuda con el modelo de respaldo
+          if [ "$EXIT_CODE" -ne 0 ] && [ -n "$OPENCODE_FALLBACK_MODEL" ]; then
+            echo "🔄 Intentando continuar sesión $SESSION_ID con modelo alternativo ($OPENCODE_FALLBACK_MODEL)..." | tee -a opencode-output.txt
+            run_oc "$OPENCODE_FALLBACK_MODEL" "El modelo anterior alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto."
+            EXIT_CODE=$?
+          fi
           set -e
 
+          # Clasifica si el fallo final fue por cuota / rate-limit para informar claramente en el Issue
+          QUOTA_HIT="false"
+          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "quota|rate.?limit|429|limit exceeded|insufficient_quota|credit|billing|resource_exhausted" opencode-output.txt; then
+            QUOTA_HIT="true"
+          fi
+
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            exit "$EXIT_CODE"
-          fi
+          echo "quota_hit=$QUOTA_HIT" >> "$GITHUB_OUTPUT"
+          echo "session_id=$SESSION_ID" >> "$GITHUB_OUTPUT"
 
-      # 6. Publica el resumen de la respuesta de OpenCode como comentario en el Issue
-      - name: Responder en el Issue
+      # 7. GUARDA SIEMPRE la caché (incluso si OpenCode falló por cuota) para poder reanudar después
+      - name: Guardar caché de progreso y sesión (incluso si falla)
         if: always() && steps.check-key.outputs.missing_key == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-        run: |
-          if [ -s opencode-output.txt ]; then
-            RESPONSE=$(tail -c 60000 opencode-output.txt)
-          else
-            RESPONSE="OpenCode finalizó la ejecución sin salida de texto."
-          fi
-          gh issue comment "$ISSUE_NUMBER" --body-file - <<EOF
-          ### Resultado de OpenCode (v2.4.2)
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            video-projects
+            output
+            ~/.local/share/opencode
+            ~/.local/state/opencode
+          key: opencode-work-issue-${{ github.event.issue.number }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-          $RESPONSE
-          EOF
-          rm -f opencode-output.txt
-
-      # 7. Sube videos/miniaturas generadas en output/ como Artifact descargable del workflow
-      - name: Subir archivos generados (videos y miniaturas)
+      # 8. Sube cualquier archivo en output/ como Artifact (si alcanzó a generar algo)
+      - name: Subir archivos generados en output/
         if: always() && steps.check-key.outputs.missing_key == 'false'
         uses: actions/upload-artifact@v4
         with:
@@ -175,3 +227,45 @@ jobs:
           path: output/
           if-no-files-found: ignore
           retention-days: 14
+
+      # 9. Responde en el Issue con el resultado o instrucciones claras de reanudación si se agotó la cuota
+      - name: Responder en el Issue
+        if: always() && steps.check-key.outputs.missing_key == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EXIT_CODE: ${{ steps.run-opencode.outputs.exit_code }}
+          QUOTA_HIT: ${{ steps.run-opencode.outputs.quota_hit }}
+          SESSION_ID: ${{ steps.run-opencode.outputs.session_id }}
+        run: |
+          if [ -s opencode-output.txt ]; then
+            RESPONSE=$(tail -c 55000 opencode-output.txt)
+          else
+            RESPONSE="No se generó salida de texto."
+          fi
+
+          if [ "$EXIT_CODE" = "0" ]; then
+            HEADER="### ✅ Resultado de OpenCode (v2.4.2)"
+            FOOTER=""
+          elif [ "$QUOTA_HIT" = "true" ]; then
+            HEADER="### ⏸️ Ejecución pausada por cuota o límite del modelo"
+            FOOTER=$'\n\n---\n💾 **Tu progreso fue guardado en caché** (`'"$SESSION_ID"'`, `video-projects/` y `output/`).\n\nPara continuar exactamente donde se quedó cuando se restablezca tu cuota:\n1. Toca **Re-run failed jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
+          else
+            HEADER="### ⚠️ OpenCode terminó con errores (código $EXIT_CODE)"
+            FOOTER=$'\n\n---\n💾 **El estado actual y sesión (`'"$SESSION_ID"'`) quedaron guardados en caché.** Puedes reintentar con **Re-run failed jobs** o comentando `/oc continúa`.'
+          fi
+
+          gh issue comment "$ISSUE_NUMBER" --body-file - <<EOF
+          $HEADER
+
+          $RESPONSE$FOOTER
+          EOF
+          rm -f opencode-output.txt
+
+      # 10. Marca el job como fallido si OpenCode no terminó con éxito (habilita "Re-run failed jobs" en GitHub)
+      - name: Verificar estado final del job
+        if: steps.check-key.outputs.missing_key == 'false' && steps.run-opencode.outputs.exit_code != '0'
+        run: |
+          CODE="${{ steps.run-opencode.outputs.exit_code }}"
+          echo "OpenCode finalizó con código ${CODE:-1}. Progreso guardado en caché."
+          exit "${CODE:-1}"

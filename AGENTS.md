@@ -20,5 +20,6 @@ Cuando recibas una instrucción de edición (por `/oc` o en consola):
 
 ## Reglas obligatorias
 - **Nunca sobrescribas el video original** en `input/`; trabaja siempre en `video-projects/<slug>/` y exporta el resultado final en `output/`.
+- **Checkpoints por fase (recuperación ante fallos de cuota):** Mantén actualizado `video-projects/<slug>/checkpoint.json` marcando cada etapa terminada (`probe`, `silence_cut`, `motion_zoom`, `web_sfx_media`, `thumbnail`, `final_qa`) junto con las rutas generadas. Al iniciar o reanudar desde caché, verifica primero `checkpoint.json` y los archivos ya presentes con `ffprobe` para **saltarte cualquier etapa ya completada y válida** y seguir exactamente donde se quedó.
 - **Prohibido usar animaciones lineales robóticas** o fades genéricos de 1 propiedad: usa curvas de aceleración (`easeOutCubic`, `spring`) y combina movimiento + opacidad + sonido.
 - **Verifica cada exportación** con `ffprobe` / `verify.py` y captura frames de prueba antes de dar por terminado un trabajo.
