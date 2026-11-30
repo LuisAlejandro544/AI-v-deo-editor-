@@ -52,8 +52,8 @@
             }
           }
         },
-        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": {
-          "name": "NVIDIA Nemotron 3 Nano Omni",
+        "moonshotai/kimi-k3.1-pro": {
+          "name": "Kimi K3.1 Pro",
           "reasoning": true,
           "tool_call": true,
           "temperature": true,
@@ -62,18 +62,23 @@
             "field": "reasoning_content"
           },
           "modalities": {
-            "input": ["text", "image", "video", "audio"],
+            "input": ["text", "image", "video"],
             "output": ["text"]
           },
           "limit": {
-            "context": 262144,
-            "output": 65536
+            "context": 1048576,
+            "output": 16384
           },
-          // Razonamiento medio (8192 tokens de presupuesto dentro del límite de 65536).
+          // Respaldo principal para tool-calling complejo y visión cuando MiniMax no esté disponible.
+          // (Nemotron queda restringido exclusivamente a scripts/transcribe-audio.mjs vía curl).
           "options": {
-            "reasoning_budget": 8192,
-            "temperature": 0.6,
-            "top_p": 0.95
+            "reasoning_effort": "medium",
+            "seed": 0
+          },
+          "variants": {
+            "medium": {
+              "reasoningEffort": "medium"
+            }
           }
         }
       }

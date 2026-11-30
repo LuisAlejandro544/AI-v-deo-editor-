@@ -191,7 +191,7 @@ jobs:
           # ID de sesión determinista para este Issue (debe iniciar con "ses" en OpenCode v2)
           SESSION_ID="ses_issue_${ISSUE_NUMBER}"
           PRIMARY_MODEL="${OPENCODE_MODEL:-nvidia/minimaxai/minimax-m3.1-flash}"
-          FALLBACK_MODEL="${OPENCODE_FALLBACK_MODEL:-nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning}"
+          FALLBACK_MODEL="${OPENCODE_FALLBACK_MODEL:-nvidia/moonshotai/kimi-k3.1-pro}"
 
           if [ "$EVENT_NAME" = "issue_comment" ]; then
             RAW_CMD="$COMMENT_BODY"
@@ -222,7 +222,7 @@ jobs:
           REGLAS CRÍTICAS DE EJECUCIÓN:
           - NUNCA uses la herramienta websearch (Exa está deshabilitado). Usa webfetch o curl en terminal (ej. Openverse API / Wikimedia Commons).
           - NUNCA escribas archivos temporales ni normalizados dentro de input/ (usa siempre video-projects/<slug>/ para intermedios y output/ para los entregables finales).
-          - LÍMITE DE IMÁGENES (MÁXIMO 4 POR PASADA): NVIDIA NIM rechaza sesiones que acumulen más de 8 imágenes en total. Para inspeccionar imágenes, capturas, hojas de contacto o miniaturas usa `node scripts/inspect-images.mjs <img_o_dir...> --prompt "..."` (envía automáticamente lotes de máximo 4 imágenes por pasada hasta terminar sin acumular imágenes en la sesión). Si usas `Read` directamente sobre una imagen, nunca superes 4 imágenes en toda la sesión.
+          - LÍMITE DE IMÁGENES (MÁXIMO 4 POR PASADA): NVIDIA NIM rechaza sesiones que acumulen más de 8 imágenes en total. Para inspeccionar imágenes, capturas, hojas de contacto o miniaturas usa 'node scripts/inspect-images.mjs <img_o_dir...> --prompt "..."' (envía automáticamente lotes de máximo 4 imágenes por pasada hasta terminar sin acumular imágenes en la sesión). Si usas Read directamente sobre una imagen, nunca superes 4 imágenes en toda la sesión.
           - Guarda cada avance en video-projects/<slug>/checkpoint.json y los entregables finales en output/.
           EOF
           )
@@ -327,31 +327,48 @@ jobs:
           run_oc "$PRIMARY_MODEL" "$ACTIVE_SESSION" "$PROMPT"
           EXIT_CODE=$?
 
-          # Si NVIDIA NIM rechazó la entrada por límite de imágenes (> 8 acumuladas en historial)
-          # o content safety screening, abre una sesión limpia para no arrastrar imágenes en el historial.
-          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "at most [0-9]+ image|too many images|content safety|safety screening" /tmp/last_attempt.txt; then
-            ACTIVE_SESSION="${SESSION_ID}_clean_$(date +%s)"
-            echo "🧹 Límite de imágenes o filtro de seguridad activado en el historial. Abriendo sesión limpia ($ACTIVE_SESSION) para continuar desde checkpoint.json por lotes de máximo 4 imágenes..." | tee -a opencode-output.txt
-            run_oc "$PRIMARY_MODEL" "$ACTIVE_SESSION" "La sesión anterior superó el límite de imágenes en el historial o fue filtrada por seguridad. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto. OBLIGATORIO: para inspeccionar imágenes/hojas de contacto usa `node scripts/inspect-images.mjs <rutas...> --prompt \"...\"` (procesa en pasadas de máximo 4 imágenes sin saturar la sesión) y nunca leas más de 4 imágenes con Read."
-            EXIT_CODE=$?
-          fi
+          # Recuperación acotada sobre PRIMARY_MODEL antes de cambiar de modelo:
+          # - Hasta 2 rotaciones a sesión limpia si se acumulan > 8 imágenes o salta content safety.
+          # - Hasta 3 pausas de 65s ante HTTP 429 (ventana RPM de 1 min) sin abandonar MiniMax por un segundo 429.
+          CLEAN_RETRIES=0
+          MAX_CLEAN_RETRIES=2
+          RPM_RETRIES=0
+          MAX_RPM_RETRIES=3
 
-          # Si el último intento falló por límite temporal por minuto (429 RPM), espera 60s y reintenta 1 vez
-          if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" /tmp/last_attempt.txt; then
-            echo "⏳ Rate limit temporal detectado en NVIDIA NIM. Esperando 60s para reanudar sesión $ACTIVE_SESSION..." | tee -a opencode-output.txt
-            sleep 60
-            run_oc "$PRIMARY_MODEL" "$ACTIVE_SESSION" "La ejecución anterior se interrumpió por límite temporal de peticiones. Revisa video-projects/ y checkpoint.json y continúa exactamente donde te quedaste sin repetir pasos ya listos."
-            EXIT_CODE=$?
-          fi
-
-          # Si falla el modelo principal, intenta continuar con el modelo omnimodal de respaldo
-          if [ "$EXIT_CODE" -ne 0 ] && [ -n "$FALLBACK_MODEL" ] && [ "$FALLBACK_MODEL" != "$PRIMARY_MODEL" ]; then
-            if grep -qiE "at most [0-9]+ image|too many images|content safety|safety screening|Web Search" /tmp/last_attempt.txt; then
-              ACTIVE_SESSION="${SESSION_ID}_fb_$(date +%s)"
+          while [ "$EXIT_CODE" -ne 0 ]; do
+            if grep -qiE "insufficient_quota|credits exhausted|payment required|daily limit|monthly limit|account suspended|billing" /tmp/last_attempt.txt; then
+              break
+            elif grep -qiE "at most [0-9]+ image|too many images|content safety|safety screening" /tmp/last_attempt.txt && [ "$CLEAN_RETRIES" -lt "$MAX_CLEAN_RETRIES" ]; then
+              CLEAN_RETRIES=$((CLEAN_RETRIES + 1))
+              ACTIVE_SESSION="${SESSION_ID}_clean_${CLEAN_RETRIES}_$(date +%s)"
+              echo "🧹 Límite de imágenes o filtro de seguridad activado en el historial ($CLEAN_RETRIES/$MAX_CLEAN_RETRIES). Abriendo sesión limpia ($ACTIVE_SESSION) para continuar desde checkpoint.json por lotes de máximo 4 imágenes..." | tee -a opencode-output.txt
+              run_oc "$PRIMARY_MODEL" "$ACTIVE_SESSION" "La sesión anterior superó el límite de imágenes en el historial o fue filtrada por seguridad. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto. OBLIGATORIO: para inspeccionar imágenes/hojas de contacto usa 'node scripts/inspect-images.mjs <rutas...> --prompt \"...\"' (procesa en pasadas de máximo 4 imágenes sin saturar la sesión) y nunca leas más de 4 imágenes con Read."
+              EXIT_CODE=$?
+            elif grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" /tmp/last_attempt.txt && [ "$RPM_RETRIES" -lt "$MAX_RPM_RETRIES" ]; then
+              RPM_RETRIES=$((RPM_RETRIES + 1))
+              echo "⏳ Rate limit temporal detectado en NVIDIA NIM (espera $RPM_RETRIES/$MAX_RPM_RETRIES). Esperando 65s para reanudar sesión $ACTIVE_SESSION con $PRIMARY_MODEL..." | tee -a opencode-output.txt
+              sleep 65
+              run_oc "$PRIMARY_MODEL" "$ACTIVE_SESSION" "La ejecución anterior se interrumpió por límite temporal de peticiones. Revisa video-projects/ y checkpoint.json y continúa exactamente donde te quedaste sin repetir pasos ya listos."
+              EXIT_CODE=$?
+            else
+              break
             fi
-            echo "🔄 Intentando continuar sesión $ACTIVE_SESSION con modelo alternativo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
-            run_oc "$FALLBACK_MODEL" "$ACTIVE_SESSION" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto. Usa `node scripts/inspect-images.mjs` para revisar imágenes en lotes de máximo 4 por pasada sin usar Read sobre muchas imágenes. IMPORTANTE: nunca uses websearch (usa webfetch o curl), y si llamas a la herramienta execute pasa el argumento \"code\" (nunca \"command\")."
+          done
+
+          # Si falla definitivamente el modelo principal, continúa en sesión limpia con el modelo de respaldo (Kimi K3.1 Pro)
+          if [ "$EXIT_CODE" -ne 0 ] && [ -n "$FALLBACK_MODEL" ] && [ "$FALLBACK_MODEL" != "$PRIMARY_MODEL" ]; then
+            FB_SESSION="${SESSION_ID}_fb_$(date +%s)"
+            echo "🔄 Intentando continuar en sesión limpia ($FB_SESSION) con modelo de respaldo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
+            run_oc "$FALLBACK_MODEL" "$FB_SESSION" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto sin repetir fases ya completadas. Usa 'node scripts/inspect-images.mjs' para revisar imágenes en lotes de máximo 4 por pasada sin usar Read sobre muchas imágenes. IMPORTANTE: nunca uses websearch (usa webfetch o curl), y si llamas a la herramienta execute pasa el argumento \"code\" (nunca \"command\")."
             EXIT_CODE=$?
+            ACTIVE_SESSION="$FB_SESSION"
+
+            if [ "$EXIT_CODE" -ne 0 ] && grep -qiE "429|rate.?limit|too many requests|temporarily|overloaded|try again" /tmp/last_attempt.txt && ! grep -qiE "insufficient_quota|credits exhausted|payment required|daily limit|monthly limit|account suspended|billing" /tmp/last_attempt.txt; then
+              echo "⏳ Rate limit temporal en modelo de respaldo ($FALLBACK_MODEL). Esperando 65s para un último reintento..." | tee -a opencode-output.txt
+              sleep 65
+              run_oc "$FALLBACK_MODEL" "$FB_SESSION" "Reanuda desde video-projects/ y checkpoint.json exactamente donde se quedó el proyecto."
+              EXIT_CODE=$?
+            fi
           fi
           set -e
 
