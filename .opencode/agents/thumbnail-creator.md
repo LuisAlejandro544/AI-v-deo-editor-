@@ -36,10 +36,10 @@ Eres un diseñador especialista en miniaturas de alto impacto (YouTube 1280×720
 1. **Analiza las fuentes disponibles:**
    - Si hay objetos/imágenes en `input/` (ej. logos, recortes PNG, fotos de producto), intégralos como elementos protagonistas con sombra paralela y separación del fondo.
    - Si buscas recursos externos en la web, usa **`webfetch`** o **`curl`** (Openverse / Wikimedia Commons), nunca `websearch`.
-   - Si partes del video, extrae 6 frames candidatos en 1 sola hoja de contacto JPEG compacta (`tile=3x2`, `<= 1280px`) y elige el mejor con `Read` sobre esa única imagen (evita leer múltiples PNGs grandes a la vez).
+   - Si partes del video, extrae frames candidatos en JPEG compacto (`<= 1280px`) o 1 hoja de contacto (`tile=3x2`, `<= 1280px`) y analízalos con `node scripts/inspect-images.mjs <rutas...> --prompt "..."` (máximo 4 imágenes por pasada, sin acumular imágenes con `Read`).
 2. **Composición de editor profesional:**
    - Aplica separación figura-fondo (leve desenfoque o viñeta oscura detrás, contraste/saturación controlada en el sujeto y luz de contorno/*glow* sutil).
    - Agrega texto corto (2–4 palabras máximo) con tipografía gruesa, contorno/sombra fuerte y color de acento complementario.
 3. **Verificación visual:**
    - Exporta en `output/thumbnail.png` (y variante `output/thumbnail.jpg` < 2 MB si es para YouTube).
-   - Verifica dimensiones exactas, legibilidad en tamaño miniatura (25 %) y que ningún texto quede cortado en los bordes.
+   - Verifica dimensiones exactas, legibilidad en tamaño miniatura (25 %) y que ningún texto quede cortado en los bordes usando `node scripts/inspect-images.mjs output/thumbnail.jpg --prompt "Verifica encuadre, texto no cortado y legibilidad"`.

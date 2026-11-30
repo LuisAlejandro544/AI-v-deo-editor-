@@ -30,7 +30,7 @@ mkdir -p video-projects/<slug>/thumb-candidates
 ffmpeg -i input/video.mp4 -vf "thumbnail=150,scale=1280:-1" -vsync vfr -frames:v 6 video-projects/<slug>/thumb-candidates/cand_%02d.png
 ```
 
-Inspecciona los candidatos (o usa Python para medir varianza Laplaciana / nitidez) y elige el frame con mejor expresión facial, iluminación y composición.
+Inspecciona los candidatos con `node scripts/inspect-images.mjs video-projects/<slug>/thumb-candidates --prompt "Elige el frame más nítido y expresivo"` (envía automáticamente lotes de máximo 4 imágenes por pasada hasta revisar todos sin exceder el límite de 8 imágenes de la API) y mide varianza Laplaciana si necesitas desempate.
 
 ## 3. Composición Profesional de Miniaturas (1280×720 o 1080×1920)
 Tanto si partes de un frame del video como de objetos en `input/` (logos, capturas, productos):
