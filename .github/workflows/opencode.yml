@@ -16,6 +16,11 @@ on:
   issues:
     types: [opened, edited]
 
+# Evita ejecuciones paralelas sobre el mismo Issue que podrían pisarse la caché o los artifacts
+concurrency:
+  group: opencode-issue-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   opencode:
     # Solo se ejecuta si el texto contiene "/oc" o "/opencode" y no proviene de un bot.
@@ -243,9 +248,11 @@ jobs:
             local tail_pid=$!
 
             local watchdog_reason=""
+            local last_log_size=0
+            local idle_secs=0
 
             while kill -0 "$oc_pid" 2>/dev/null; do
-              if grep -qiE "retrying \(attempt ([3-9]|[0-9]{2,})\)" "$attempt_log"; then
+              if grep -qiE "retrying \(attempt ([3-9]|[0-9]{2,})\)" "$attempt_log" 2>/dev/null; then
                 watchdog_reason="retry_loop"
                 echo "🛑 Bucle de reintentos detectado (attempt >= 3). Deteniendo OpenCode para evitar bloqueo infinito..." | tee -a opencode-output.txt
                 pkill -TERM -P "$oc_pid" 2>/dev/null || true
@@ -256,15 +263,41 @@ jobs:
                 break
               fi
 
-              if [ "$(grep -c 'Invalid arguments for tool "execute"' "$attempt_log" 2>/dev/null || echo 0)" -ge 8 ]; then
+              # grep -c imprime "0" y devuelve código 1 cuando no hay coincidencias; usar || true evita duplicar "0\n0"
+              local schema_err_count
+              schema_err_count=$(grep -c 'Invalid arguments for tool ' "$attempt_log" 2>/dev/null || true)
+              schema_err_count="${schema_err_count//[^0-9]/}"
+              if [ "${schema_err_count:-0}" -ge 8 ]; then
                 watchdog_reason="tool_schema_loop"
-                echo "🛑 Bucle de errores en argumentos de herramienta execute detectado (>= 8). Deteniendo intento..." | tee -a opencode-output.txt
+                echo "🛑 Bucle de errores en argumentos de herramienta detectado (>= 8). Deteniendo intento..." | tee -a opencode-output.txt
                 pkill -TERM -P "$oc_pid" 2>/dev/null || true
                 kill -TERM "$oc_pid" 2>/dev/null || true
                 sleep 2
                 pkill -KILL -P "$oc_pid" 2>/dev/null || true
                 kill -KILL "$oc_pid" 2>/dev/null || true
                 break
+              fi
+
+              # Detecta bloqueo silencioso si no hay actividad de log ni procesos hijos (ej. FFmpeg) durante 10 min
+              local cur_log_size
+              cur_log_size=$(wc -c < "$attempt_log" 2>/dev/null || echo 0)
+              cur_log_size="${cur_log_size//[^0-9]/}"
+              cur_log_size="${cur_log_size:-0}"
+              if [ "$cur_log_size" -gt "$last_log_size" ] || pgrep -P "$oc_pid" >/dev/null 2>&1; then
+                last_log_size="$cur_log_size"
+                idle_secs=0
+              else
+                idle_secs=$((idle_secs + 2))
+                if [ "$idle_secs" -ge 600 ]; then
+                  watchdog_reason="stall_timeout"
+                  echo "🛑 Sin actividad ni procesos hijos durante 10 minutos. Deteniendo intento bloqueado..." | tee -a opencode-output.txt
+                  pkill -TERM -P "$oc_pid" 2>/dev/null || true
+                  kill -TERM "$oc_pid" 2>/dev/null || true
+                  sleep 2
+                  pkill -KILL -P "$oc_pid" 2>/dev/null || true
+                  kill -KILL "$oc_pid" 2>/dev/null || true
+                  break
+                fi
               fi
 
               sleep 2
@@ -278,6 +311,10 @@ jobs:
 
             if [ "$watchdog_reason" = "retry_loop" ]; then
               return 43
+            elif [ "$watchdog_reason" = "tool_schema_loop" ]; then
+              return 44
+            elif [ "$watchdog_reason" = "stall_timeout" ]; then
+              return 45
             fi
             return "$oc_exit"
           }
@@ -482,7 +519,7 @@ jobs:
             HEADER="### ⏸️ Ejecución pausada por límite temporal de NVIDIA NIM"
             FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPara continuar exactamente donde se quedó:\n1. Toca **Re-run all jobs** en la pestaña **Actions** de este run, **o**\n2. Comenta **`/oc continúa`** en este mismo Issue.'
           else
-            HEADER="### ⚠️ OpenCode terminó con errores (código $EXIT_CODE)"
+            HEADER="### ⚠️ OpenCode terminó con errores (código ${EXIT_CODE:-cancelado})"
             FOOTER=$'\n\n---\n'"$SAVE_NOTE"$'\n\nPuedes reintentar con **Re-run all jobs** o comentando `/oc continúa`.'
           fi
 
