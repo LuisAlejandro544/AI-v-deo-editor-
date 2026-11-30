@@ -42,7 +42,7 @@ function stripJsonComments(text) {
   return out;
 }
 
-test("opencode.jsonc define MiniMax como principal, Kimi K3.1 Pro como respaldo y excluye Nemotron", () => {
+test("opencode.jsonc define MiniMax como principal, Step 5 Preview como respaldo (solo texto/imagen) y excluye Nemotron", () => {
   const raw = readFileSync(join(ROOT, "opencode.jsonc"), "utf8");
   const config = JSON.parse(stripJsonComments(raw));
 
@@ -52,8 +52,11 @@ test("opencode.jsonc define MiniMax como principal, Kimi K3.1 Pro como respaldo 
   const modelKeys = Object.keys(models);
 
   assert.ok(modelKeys.includes("minimaxai/minimax-m3.1-flash"));
-  assert.ok(modelKeys.includes("moonshotai/kimi-k3.1-pro"));
-  assert.equal(models["moonshotai/kimi-k3.1-pro"].tool_call, true);
+  assert.ok(modelKeys.includes("stepfun-ai/step-5-preview"));
+  assert.equal(models["stepfun-ai/step-5-preview"].tool_call, true);
+  assert.deepEqual(models["stepfun-ai/step-5-preview"].modalities?.input, ["text", "image"]);
+  assert.equal(models["stepfun-ai/step-5-preview"].options?.temperature, 0.5);
+  assert.equal(models["stepfun-ai/step-5-preview"].options?.top_p, 1);
   assert.equal(
     modelKeys.some((id) => /nemotron/i.test(id)),
     false,
@@ -78,12 +81,12 @@ test("ningún agente en .opencode/agents/ usa Nemotron", () => {
   }
 });
 
-test("opencode.yml usa Kimi K3.1 Pro como respaldo, reintenta 429 en bucle acotado y evita backticks sin escapar", () => {
+test("opencode.yml usa Step 5 Preview como respaldo, reintenta 429 en bucle acotado y evita backticks sin escapar", () => {
   const workflow = readFileSync(join(ROOT, ".github/workflows/opencode.yml"), "utf8");
 
   assert.match(
     workflow,
-    /FALLBACK_MODEL="\$\{OPENCODE_FALLBACK_MODEL:-nvidia\/moonshotai\/kimi-k3\.1-pro\}"/,
+    /FALLBACK_MODEL="\$\{OPENCODE_FALLBACK_MODEL:-nvidia\/stepfun-ai\/step-5-preview\}"/,
   );
   assert.equal(
     /FALLBACK_MODEL=.*nemotron/i.test(workflow),

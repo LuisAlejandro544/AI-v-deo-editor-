@@ -52,8 +52,8 @@
             }
           }
         },
-        "moonshotai/kimi-k3.1-pro": {
-          "name": "Kimi K3.1 Pro",
+        "stepfun-ai/step-5-preview": {
+          "name": "Step 5 Preview",
           "reasoning": true,
           "tool_call": true,
           "temperature": true,
@@ -62,23 +62,20 @@
             "field": "reasoning_content"
           },
           "modalities": {
-            "input": ["text", "image", "video"],
+            "input": ["text", "image"],
             "output": ["text"]
           },
           "limit": {
             "context": 1048576,
             "output": 16384
           },
-          // Respaldo principal para tool-calling complejo y visión cuando MiniMax no esté disponible.
-          // (Nemotron queda restringido exclusivamente a scripts/transcribe-audio.mjs vía curl).
+          // Respaldo rápido para tool-calling complejo y visión (admite solo texto e imagen, sin audio/video).
+          // Parámetros recomendados en NVIDIA NIM: temperature 0.5, top_p 1, frequency_penalty 0, presence_penalty 0.
           "options": {
-            "reasoning_effort": "medium",
-            "seed": 0
-          },
-          "variants": {
-            "medium": {
-              "reasoningEffort": "medium"
-            }
+            "temperature": 0.5,
+            "top_p": 1,
+            "frequency_penalty": 0,
+            "presence_penalty": 0
           }
         }
       }

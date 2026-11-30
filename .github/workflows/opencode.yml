@@ -191,7 +191,7 @@ jobs:
           # ID de sesión determinista para este Issue (debe iniciar con "ses" en OpenCode v2)
           SESSION_ID="ses_issue_${ISSUE_NUMBER}"
           PRIMARY_MODEL="${OPENCODE_MODEL:-nvidia/minimaxai/minimax-m3.1-flash}"
-          FALLBACK_MODEL="${OPENCODE_FALLBACK_MODEL:-nvidia/moonshotai/kimi-k3.1-pro}"
+          FALLBACK_MODEL="${OPENCODE_FALLBACK_MODEL:-nvidia/stepfun-ai/step-5-preview}"
 
           if [ "$EVENT_NAME" = "issue_comment" ]; then
             RAW_CMD="$COMMENT_BODY"
@@ -355,11 +355,11 @@ jobs:
             fi
           done
 
-          # Si falla definitivamente el modelo principal, continúa en sesión limpia con el modelo de respaldo (Kimi K3.1 Pro)
+          # Si falla definitivamente el modelo principal, continúa en sesión limpia con el modelo de respaldo (Step 5 Preview)
           if [ "$EXIT_CODE" -ne 0 ] && [ -n "$FALLBACK_MODEL" ] && [ "$FALLBACK_MODEL" != "$PRIMARY_MODEL" ]; then
             FB_SESSION="${SESSION_ID}_fb_$(date +%s)"
             echo "🔄 Intentando continuar en sesión limpia ($FB_SESSION) con modelo de respaldo ($FALLBACK_MODEL)..." | tee -a opencode-output.txt
-            run_oc "$FALLBACK_MODEL" "$FB_SESSION" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto sin repetir fases ya completadas. Usa 'node scripts/inspect-images.mjs' para revisar imágenes en lotes de máximo 4 por pasada sin usar Read sobre muchas imágenes. IMPORTANTE: nunca uses websearch (usa webfetch o curl), y si llamas a la herramienta execute pasa el argumento \"code\" (nunca \"command\")."
+            run_oc "$FALLBACK_MODEL" "$FB_SESSION" "El modelo anterior falló o alcanzó su límite. Revisa video-projects/ y checkpoint.json y continúa exactamente donde se quedó el proyecto sin repetir fases ya completadas. Este modelo de respaldo solo admite texto e imágenes (no le pases video ni audio directo; usa ffprobe/ffmpeg, 'node scripts/transcribe-audio.mjs' para audio y 'node scripts/inspect-images.mjs' para imágenes en lotes de máximo 4 por pasada sin usar Read sobre muchas imágenes). IMPORTANTE: nunca uses websearch (usa webfetch o curl), y si llamas a la herramienta execute pasa el argumento \"code\" (nunca \"command\")."
             EXIT_CODE=$?
             ACTIVE_SESSION="$FB_SESSION"
 
